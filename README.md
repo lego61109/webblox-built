@@ -33,7 +33,7 @@ one server of it). Joining needs a signed-in Roblox session; see
 This fork loads its static front end from [jsDelivr](https://www.jsdelivr.com):
 
 - `webblox/host.js` and `webblox/host.css` from
-  `https://cdn.jsdelivr.net/gh/lego61109/webblox-built@v1.0.0/webblox/`
+  `https://cdn.jsdelivr.net/gh/lego61109/webblox-built@5141b44…/webblox/ (pinned to a commit)`
 - epoxy from `https://cdn.jsdelivr.net/npm/@mercuryworkshop/epoxy-transport@3.0.1/dist/index.mjs`
 
 With no engine on disk, the server streams every engine file from the current
@@ -50,10 +50,10 @@ engine needs, a service worker must come from the page's own origin, and the
 100 MB `WebClient.wasm` is far over jsDelivr's file size limit (and is
 Roblox's, so it is not in this repo).
 
-The links are pinned to the git tag `v1.0.0`. For a new release, change the
-tag in `webblox/index.html`, commit, then tag that commit with the same name
-and push the tag (`git tag v1.0.1 && git push origin v1.0.1`). Keep `sw.js` on
-your server in step with the `host.js` it pairs with.
+The `host.js`/`host.css` links in `webblox/index.html` are pinned to a commit
+hash, so a release never waits on jsDelivr's cache. After changing either
+file: push, then put the new commit's hash in `webblox/index.html` and push
+again. Keep `sw.js` in step with the `host.js` it pairs with.
 
 ## GitHub Pages
 
