@@ -9,6 +9,9 @@ import { extname, normalize, resolve, sep } from "node:path";
 
 export const BLOX_PREFIX = "/blox/";
 
+const CDN = "https://setup.rbxcdn.com/webclient";
+const CLIENT_VERSION_URL = "https://clientsettings.roblox.com/v2/client-version/WebClientApp";
+
 const HOST_FILES: Record<string, true> = { "index.html": true, "host.js": true, "host.css": true, "sw.js": true };
 const MIME_TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
@@ -86,31 +89,64 @@ export function createBloxHandler(paths: BloxPaths, fetchImpl: typeof fetch = fe
     return new Response(req.method === "HEAD" ? null : body, { headers: isolated(headers) });
   }
 
+  // The current production upload, for when no engine was fetched to disk:
+  // then every engine file streams from Roblox's CDN. Rechecked every 10
+  // minutes so a Roblox update is picked up without a restart.
+  let live: { source: string; at: number } | null = null;
+  async function liveSource(): Promise<string | null> {
+    if (live && Date.now() - live.at < 10 * 60_000) return live.source;
+    try {
+      const res = await fetchImpl(CLIENT_VERSION_URL);
+      const upload = res.ok ? (await res.json()).clientVersionUpload : null;
+      if (typeof upload !== "string" || !/^version-[0-9a-f]{16}$/.test(upload)) return live?.source ?? null;
+      live = { source: `${CDN}/${upload}-RobloxWebClient`, at: Date.now() };
+      return live.source;
+    } catch {
+      return live?.source ?? null;
+    }
+  }
+
+  // The engine on disk (version.json), or else the live one.
+  async function engineSource(): Promise<string | null> {
+    try {
+      const source = JSON.parse(await readFile(resolve(engine, "version.json"), "utf8")).source;
+      return typeof source === "string" ? source : null;
+    } catch {
+      return liveSource();
+    }
+  }
+
   // The metadata list is the engine's own prefetch list, not a promise that
   // it never asks for anything else, so a file missing from disk comes from
-  // the CDN folder the engine was pulled from.
+  // the CDN folder the engine was pulled from (or the live one, with no engine
+  // on disk at all). Validators pass through, so a reload revalidates instead
+  // of downloading the 100 MB binary again.
   async function fromCdn(req: Request, relative: string): Promise<Response> {
-    let source: unknown;
-    try {
-      source = JSON.parse(await readFile(resolve(engine, "version.json"), "utf8")).source;
-    } catch {
-      return notFound();
+    const source = await engineSource();
+    if (!source || !source.startsWith(`${CDN}/`)) return notFound();
+    const conditional: Record<string, string> = {};
+    for (const name of ["if-none-match", "if-modified-since"]) {
+      const value = req.headers.get(name);
+      if (value) conditional[name] = value;
     }
-    if (typeof source !== "string" || !source.startsWith("https://setup.rbxcdn.com/webclient/")) return notFound();
     let upstream: Response;
     try {
-      upstream = await fetchImpl(`${source}/${encodeURI(relative)}`, { method: req.method, signal: req.signal });
+      upstream = await fetchImpl(`${source}/${encodeURI(relative)}`, { method: req.method, headers: conditional, signal: req.signal });
     } catch {
       return notFound();
     }
-    if (!upstream.ok) return notFound();
+    if (upstream.status !== 304 && !upstream.ok) return notFound();
     const ext = extname(relative).toLowerCase();
-    return new Response(req.method === "HEAD" ? null : upstream.body, {
-      headers: isolated({
-        "content-type": MIME_TYPES[ext] || upstream.headers.get("content-type") || "application/octet-stream",
-        "cache-control": "no-cache",
-      }),
-    });
+    const headers: Record<string, string> = {
+      "content-type": MIME_TYPES[ext] || upstream.headers.get("content-type") || "application/octet-stream",
+      "cache-control": "no-cache",
+    };
+    for (const name of ["etag", "last-modified"]) {
+      const value = upstream.headers.get(name);
+      if (value) headers[name] = value;
+    }
+    if (upstream.status === 304) return new Response(null, { status: 304, headers: isolated(headers) });
+    return new Response(req.method === "HEAD" ? null : upstream.body, { headers: isolated(headers) });
   }
 
   return async function handleBlox(req: Request, pathname: string): Promise<Response> {

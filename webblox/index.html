@@ -4,7 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Roblox</title>
-  <link rel="stylesheet" href="host.css">
+  <!-- host.css and host.js load from jsDelivr (this repo on GitHub). This page
+       and sw.js must stay on your own server: jsDelivr serves HTML as plain
+       text without the COOP/COEP headers the engine needs, and a service
+       worker has to be same-origin. Change the @ref to a tag to pin a release. -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/lego61109/webblox-built@main/webblox/host.css" crossorigin="anonymous">
 </head>
 <body>
   <!-- Every id below is looked up by Roblox's WasmPlayer.js: the IME inputs, the
@@ -34,6 +38,6 @@
     <button id="loading-cancel" type="button" aria-label="Cancel loading" title="Cancel">×</button>
   </div>
   <div hidden><span id="server"></span><span id="proxyenabled"></span></div>
-  <script type="module" src="host.js"></script>
+  <script type="module" src="https://cdn.jsdelivr.net/gh/lego61109/webblox-built@main/webblox/host.js" crossorigin="anonymous"></script>
 </body>
 </html>

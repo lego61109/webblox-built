@@ -13,7 +13,13 @@
 // it); without a place the page is a launcher. With a Scramjet 2 proxy,
 // roblox.com's Play button opens this page (integrations/scramjet/plugin.ts).
 
-const ROOT = new URL("./", import.meta.url);
+// This script itself may come from jsDelivr (see index.html), so everything
+// that must stay on this origin (sw.js, the engine, /wisp/) is resolved
+// against the page, never against import.meta.url.
+const ROOT = new URL("./", location.href);
+// The epoxy Wisp client, from jsDelivr's npm mirror (CORS-enabled, so it loads
+// under COEP require-corp). The server still serves a copy at ./epoxy.mjs.
+const EPOXY_URL = "https://cdn.jsdelivr.net/npm/@mercuryworkshop/epoxy-transport@3.0.1/dist/index.mjs";
 const ENGINE_BASE = new URL("engine", ROOT).href;
 const WISP_KEY = "blox.wisp";
 const JAR_KEY = "blox.cookies";
@@ -71,7 +77,7 @@ const WISP = wispUrl();
 const REQUEST_TIMEOUT_MS = 30_000;
 
 const transport = (async () => {
-  const { default: EpoxyTransport } = await import(new URL("epoxy.mjs", ROOT).href);
+  const { default: EpoxyTransport } = await import(EPOXY_URL);
   const epoxy = new EpoxyTransport({ wisp: WISP });
   await epoxy.init();
   return epoxy;

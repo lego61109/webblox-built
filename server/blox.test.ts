@@ -71,3 +71,33 @@ describe("/blox/", () => {
     expect((await get("/blox/engine/content/gone.png")).status).toBe(404);
   });
 });
+
+describe("/blox/ with no engine on disk", () => {
+  const empty = mkdtempSync(join(tmpdir(), "blox-empty-"));
+  afterAll(() => rmSync(empty, { recursive: true, force: true }));
+  const calls: { url: string; headers: Headers }[] = [];
+  const liveCdn = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, headers: new Headers(init?.headers) });
+    if (url.endsWith("/client-version/WebClientApp")) return Response.json({ clientVersionUpload: "version-fedcba9876543210" });
+    if (new Headers(init?.headers).get("if-none-match") === '"v1"') return new Response(null, { status: 304, headers: { etag: '"v1"' } });
+    return new Response("wasm", { headers: { etag: '"v1"' } });
+  }) as typeof fetch;
+  const handleLive = createBloxHandler({ host, engine: empty, epoxy: join(root, "epoxy.mjs") }, liveCdn);
+  const getLive = (path: string, headers: HeadersInit = {}) => handleLive(new Request(`http://webblox.test${path}`, { headers }), path);
+
+  test("streams engine files from the live production upload, isolated, with validators", async () => {
+    const res = await getLive("/blox/engine/WebClient.wasm");
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("wasm");
+    expect(res.headers.get("etag")).toBe('"v1"');
+    expect(res.headers.get("content-type")).toBe("application/wasm");
+    expect(res.headers.get("cross-origin-embedder-policy")).toBe("require-corp");
+    expect(calls.some((c) => c.url === "https://setup.rbxcdn.com/webclient/version-fedcba9876543210-RobloxWebClient/WebClient.wasm")).toBe(true);
+
+    const again = await getLive("/blox/engine/WebClient.wasm", { "if-none-match": '"v1"' });
+    expect(again.status).toBe(304);
+    // The live version is looked up once, not per file.
+    expect(calls.filter((c) => c.url.endsWith("/client-version/WebClientApp")).length).toBe(1);
+  });
+});

@@ -28,6 +28,33 @@ straight to a game with `/blox/?placeId=<id>` (`&gameInstanceId=<job id>` for
 one server of it). Joining needs a signed-in Roblox session; see
 [Signing in](#signing-in).
 
+## jsDelivr
+
+This fork loads its static front end from [jsDelivr](https://www.jsdelivr.com):
+
+- `webblox/host.js` and `webblox/host.css` from
+  `https://cdn.jsdelivr.net/gh/lego61109/webblox-built@main/webblox/`
+- epoxy from `https://cdn.jsdelivr.net/npm/@mercuryworkshop/epoxy-transport@3.0.1/dist/index.mjs`
+
+With no engine on disk, the server streams every engine file from the current
+production upload on Roblox's CDN, so `bun run fetch:webblox` is optional:
+
+```sh
+bun install
+bun start   # http://127.0.0.1:8080/blox/
+```
+
+Your server still has to serve `index.html` and `sw.js` and run the Wisp relay.
+jsDelivr serves HTML as plain text and cannot send the COOP/COEP headers the
+engine needs, a service worker must come from the page's own origin, and the
+100 MB `WebClient.wasm` is far over jsDelivr's file size limit (and is
+Roblox's, so it is not in this repo).
+
+jsDelivr caches `@main` for up to about 12 hours. To pin a release, tag it
+(`git tag v1 && git push --tags`) and change `@main` to `@v1` in
+`webblox/index.html`. Keep `sw.js` on your server in step with the `host.js`
+it pairs with.
+
 ## How it works
 
 ```mermaid
