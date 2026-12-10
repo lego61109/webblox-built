@@ -1324,6 +1324,57 @@ function goHome() {
 // the engine's Leave (as an app it closes its window, navigates away to
 // roblox.com or reloads), the Leave on a join error, the loading screen's ×,
 // and a Home button in the corner.
+// ---- Game server connection diagnostics ---------------------------------------
+
+// Game traffic is WebTransport (HTTP/3 over UDP port 443) straight from this
+// browser to *.qdmux.roblox.com; it does not go through Wisp. When it can't
+// connect, Roblox only says "Error Code: 279", so record what happened to each
+// connection and explain it on the error panel.
+const gameConnections = [];
+
+function watchGameConnection() {
+  if (!("WebTransport" in window)) {
+    throw new Error("This browser can't connect to Roblox game servers (it has no WebTransport). Use Chrome, Edge or Firefox.");
+  }
+  const Native = window.WebTransport;
+  window.WebTransport = class extends Native {
+    constructor(url, options) {
+      super(url, options);
+      const entry = { host: new URL(url).host, state: "connecting", error: "" };
+      gameConnections.push(entry);
+      this.ready.then(
+        () => (entry.state = "connected"),
+        (error) => Object.assign(entry, { state: "failed", error: String(error?.message || error) }),
+      );
+      this.closed.then(
+        (info) => entry.state === "connected" && Object.assign(entry, { state: "closed", error: info?.reason || "" }),
+        (error) => entry.state !== "failed" && Object.assign(entry, { state: entry.state === "connected" ? "dropped" : "failed", error: String(error?.message || error) }),
+      );
+    }
+  };
+  const code = document.getElementById("loading-error-code");
+  if (!code) return;
+  new MutationObserver(() => explainJoinError(code)).observe(code, { childList: true, characterData: true, subtree: true });
+}
+
+function explainJoinError(code) {
+  if (!/\b(279|277|280|529)\b/.test(code.textContent) || document.querySelector(".join-hint")) return;
+  const hint = document.createElement("div");
+  hint.className = "join-hint";
+  const tried = gameConnections.at(-1);
+  const what = !tried
+    ? "The engine never opened a connection to a game server, so the join details Roblox sent may not have worked with this page."
+    : tried.state === "failed"
+      ? `The connection to the game server (${tried.host}) failed${tried.error ? `: ${tried.error.replace(/\.$/, "")}` : ""}.`
+      : `The connection to the game server (${tried.host}) was ${tried.state}${tried.error ? `: ${tried.error}` : ""}.`;
+  hint.innerHTML = `<p></p><p>Game traffic goes straight from your browser to Roblox over WebTransport (UDP port 443), not through the Wisp server. It fails when:</p>
+    <ul><li>the network blocks UDP or HTTP/3 (common on school and work networks, and some VPNs or firewalls). Try another network, such as a phone hotspot;</li>
+    <li>a browser extension or setting blocks QUIC/HTTP/3;</li>
+    <li>the game server is full or shutting down. Try another game or server.</li></ul>`;
+  hint.querySelector("p").textContent = what;
+  code.after(hint);
+}
+
 function returnHomeOnLeave() {
   window.close = goHome;
   document.getElementById("loading-error-leave")?.addEventListener("click", goHome);
@@ -1463,6 +1514,7 @@ async function boot() {
   // What Roblox's WasmLoader.js leaves behind for WasmPlayer.js. channel null
   // keeps the engine on the production flags and channel.
   window.__wasmLoaderContext = { engineBase: ENGINE_BASE, channel: null, server: "prod" };
+  watchGameConnection();
   returnHomeOnLeave();
   await loadScript(`${ENGINE_BASE}/WasmPlayer.js`);
 }

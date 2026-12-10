@@ -35,6 +35,9 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #18191c; c
 .loading-error-panel[hidden] { display: none; }
 #loading-error-title { font-size: 18px; }
 #loading-error-code { color: #999; font-size: 13px; }
+.join-hint { max-width: 460px; color: #bbb; font-size: 13px; line-height: 1.45; text-align: left; }
+.join-hint p { margin: 6px 0; }
+.join-hint ul { margin: 4px 0 6px 18px; }
 #loading-error-leave, .session button {
   padding: 9px 16px; border: 0; border-radius: 8px; background: #335fff; color: #fff; font: inherit; font-weight: 600; cursor: pointer;
 }
