@@ -37,7 +37,7 @@ one server of it). Joining needs a signed-in Roblox session; see
 This fork loads its static front end from [jsDelivr](https://www.jsdelivr.com):
 
 - `webblox/host.js` and `webblox/host.css` from
-  `https://cdn.jsdelivr.net/gh/lego61109/webblox-built@1a8eae6…/webblox/ (pinned to a commit)`
+  `https://cdn.jsdelivr.net/gh/lego61109/webblox-built@414f3ba…/webblox/ (pinned to a commit)`
 - epoxy from `https://cdn.jsdelivr.net/npm/@mercuryworkshop/epoxy-transport@3.0.1/dist/index.mjs`
 
 With no engine on disk, the server streams every engine file from the current
