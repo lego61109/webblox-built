@@ -41,7 +41,12 @@ self.addEventListener("fetch", (event) => {
   }
   if (!request.url.startsWith(SCOPE.href)) return;
   if (request.url.startsWith(ENGINE_PREFIX) && request.method === "GET") return event.respondWith(engineFile(request, event.clientId));
-  event.respondWith(fetch(request).then(isolate));
+  // Revalidate the page and its files every time: GitHub Pages lets browsers
+  // reuse them for 10 minutes, which would keep an old host.js after an update.
+  const fresh = request.mode === "navigate"
+    ? fetch(request.url, { cache: "no-cache", credentials: "same-origin", redirect: "manual" })
+    : fetch(request, { cache: "no-cache" });
+  event.respondWith(fresh.then(isolate));
 });
 
 // What a server would send for the engine's shared memory to work.

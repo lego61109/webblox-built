@@ -269,7 +269,7 @@ async function upstream({ url, method, headers, body }) {
     epoxy.request(target, method, body && body.byteLength ? body : null, [...out], undefined),
     new Promise((_, reject) => {
       timer = setTimeout(
-        () => reject(new Error(`no answer from ${target.hostname} through the Wisp server ${WISP} in ${REQUEST_TIMEOUT_MS / 1000}s. If that is not a working Wisp server, open this page with ?wisp=reset to go back to the default, or ?wisp=wss://… for another.`)),
+        () => reject(new Error(`no answer from ${target.hostname} through the Wisp server ${WISP} in ${REQUEST_TIMEOUT_MS / 1000}s. If that is not a working Wisp server, change it with the Wisp button in the corner.`)),
         REQUEST_TIMEOUT_MS,
       );
     }),
@@ -569,6 +569,67 @@ function askForWisp() {
   input.focus();
 }
 
+// ---- Wisp server settings (always reachable) -------------------------------------
+
+// A small button in the corner on every screen (launcher, sign-in, loading,
+// in game) to see which Wisp server is in use and change it.
+function wispSettings() {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "wisp-button";
+  button.textContent = "Wisp";
+  button.title = `Wisp server: ${WISP ?? "none"}. Click to change.`;
+  button.addEventListener("click", openWispSettings);
+  document.body.append(button);
+}
+
+function openWispSettings() {
+  if (document.querySelector(".wisp-settings")) return;
+  const defaultWisp = location.hostname.endsWith(".github.io")
+    ? document.querySelector('meta[name="blox-wisp"]')?.content?.trim() || null
+    : `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/wisp/`;
+  const shade = document.createElement("div");
+  shade.className = "session wisp-settings";
+  shade.innerHTML = `
+    <form>
+      <h1>Wisp server</h1>
+      <p>Requests to Roblox go through this server. It never sees your session: TLS ends in this page.</p>
+      <p>In use: <code class="current"></code></p>
+      <input type="text" inputmode="url" placeholder="wss://your-server/wisp/" aria-label="Wisp server address" autocomplete="off" spellcheck="false">
+      <p class="error" role="alert"></p>
+      <div class="actions">
+        <button type="button" class="secondary cancel">Cancel</button>
+        <button type="button" class="secondary default">Use default</button>
+        <button type="submit">Save and reload</button>
+      </div>
+    </form>`;
+  shade.querySelector(".current").textContent = WISP ?? "none";
+  const input = shade.querySelector("input");
+  input.value = WISP ?? "";
+  const error = shade.querySelector(".error");
+  const defaultButton = shade.querySelector(".default");
+  defaultButton.title = defaultWisp ? `Go back to ${defaultWisp}` : "Forget the saved server";
+  shade.querySelector(".cancel").addEventListener("click", () => shade.remove());
+  defaultButton.addEventListener("click", () => {
+    localStorage.removeItem(WISP_KEY);
+    location.reload();
+  });
+  shade.querySelector("form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const value = input.value.trim();
+    if (!/^wss?:\/\/[^\s]+$/i.test(value)) {
+      input.setAttribute("aria-invalid", "true");
+      error.textContent = "The address must start with wss:// (or ws://).";
+      return;
+    }
+    localStorage.setItem(WISP_KEY, value);
+    location.reload();
+  });
+  document.body.append(shade);
+  input.focus();
+  input.select();
+}
+
 // ---- Boot ---------------------------------------------------------------------
 
 const ISOLATION_RELOAD_KEY = "blox.isolation-reload";
@@ -625,6 +686,7 @@ async function boot() {
   await loadScript(`${ENGINE_BASE}/WasmPlayer.js`);
 }
 
+wispSettings();
 boot().catch((error) => {
   console.error("[blox]", error);
   say(error.message || String(error));

@@ -78,3 +78,15 @@ body:has(.launcher) { overflow: auto; }
 .launcher-games .name { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .launcher-games .meta { overflow: hidden; color: #999; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .launcher-games button:hover img, .launcher-games button:focus-visible img { outline: 2px solid #335fff; }
+
+/* Wisp server settings: a small corner button on every screen, above the game
+   and the sign-in dialog. */
+.wisp-button {
+  position: fixed; right: 8px; bottom: 8px; z-index: 2147483000;
+  padding: 4px 10px; border: 1px solid #ffffff33; border-radius: 999px;
+  background: #00000080; color: #ddd; font: 12px system-ui, sans-serif; cursor: pointer;
+  opacity: 0.55; transition: opacity 0.15s;
+}
+.wisp-button:hover, .wisp-button:focus-visible { opacity: 1; }
+.wisp-settings { z-index: 2147483001; }
+.wisp-settings code { word-break: break-all; color: #fff; }

@@ -67,7 +67,9 @@ The repo also runs as a static site:
    (`<meta name="blox-wisp">` in `webblox/index.html`; empty it to have the
    page ask instead). It is shared, so Roblox may rate-limit it; open the page
    with `?wisp=wss://your.server/wisp/` to use your own (remembered in that
-   browser; `?wisp=reset` forgets it and goes back to the default). TLS ends in your browser, so the Wisp server never sees your
+   browser; `?wisp=reset` forgets it and goes back to the default). The
+   **Wisp** button in the bottom-right corner, on every screen including in
+   game, shows the server in use and changes it. TLS ends in your browser, so the Wisp server never sees your
    Roblox session.
 
 How it gets around what Pages cannot do:
