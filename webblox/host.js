@@ -57,7 +57,9 @@ const say = (text) => {
 
 // Opened with ?wisp=<server> (the opener may be on another origin, so
 // localStorage cannot carry it), the page remembers that server for the joins
-// that follow. Otherwise it uses /wisp/ on this host, which server.ts serves.
+// that follow. Otherwise the page's <meta name="blox-wisp">, then /wisp/ on
+// this host, which server.ts serves. A static host (GitHub Pages) has no
+// /wisp/, so there the page asks for a server instead (null).
 
 function wispUrl() {
   const url = new URL(location.href);
@@ -69,6 +71,9 @@ function wispUrl() {
   }
   const stored = localStorage.getItem(WISP_KEY);
   if (stored && /^wss?:\/\//i.test(stored)) return stored;
+  const meta = document.querySelector('meta[name="blox-wisp"]')?.content?.trim();
+  if (meta && /^wss?:\/\//i.test(meta)) return meta;
+  if (location.hostname.endsWith(".github.io")) return null;
   return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/wisp/`;
 }
 
@@ -76,7 +81,7 @@ const WISP = wispUrl();
 // Epoxy waits forever on a Wisp server that never answers; give up instead.
 const REQUEST_TIMEOUT_MS = 30_000;
 
-const transport = (async () => {
+const transport = !WISP ? new Promise(() => {}) : (async () => {
   const { default: EpoxyTransport } = await import(EPOXY_URL);
   const epoxy = new EpoxyTransport({ wisp: WISP });
   await epoxy.init();
@@ -531,7 +536,37 @@ function showLauncher() {
   input.focus();
 }
 
+// ---- Wisp server prompt (static hosts) -------------------------------------------
+
+function askForWisp() {
+  document.getElementById("loading-overlay").hidden = true;
+  const panel = document.createElement("main");
+  panel.className = "launcher";
+  panel.innerHTML = `
+    <form>
+      <input type="url" placeholder="wss://your-server/wisp/" aria-label="Wisp server address" autocomplete="off" spellcheck="false" required>
+      <button type="submit">Connect</button>
+    </form>
+    <p class="launcher-status" role="status">This page is on a static host, so it needs a Wisp server to reach Roblox. Enter its address (wss://…). Run your own with <code>bun start</code> from this repo, or use any Wisp server that allows roblox.com and rbxcdn.com.</p>`;
+  const input = panel.querySelector("input");
+  const status = panel.querySelector(".launcher-status");
+  panel.querySelector("form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const value = input.value.trim();
+    if (!/^wss?:\/\/[^\s]+$/i.test(value)) {
+      status.textContent = "The address must start with wss:// (or ws://).";
+      return;
+    }
+    localStorage.setItem(WISP_KEY, value);
+    location.reload();
+  });
+  document.body.append(panel);
+  input.focus();
+}
+
 // ---- Boot ---------------------------------------------------------------------
+
+const ISOLATION_RELOAD_KEY = "blox.isolation-reload";
 
 async function controlled() {
   if (!("serviceWorker" in navigator)) throw new Error("This browser has no service worker support.");
@@ -557,11 +592,20 @@ function loadScript(src) {
 }
 
 async function boot() {
-  if (!window.crossOriginIsolated) {
-    throw new Error("This page is not cross-origin isolated, so the engine cannot use shared memory.");
-  }
   say("Connecting…");
   await controlled();
+  // On a host that cannot send COOP/COEP (GitHub Pages), sw.js adds them; the
+  // first visit loaded before it was in control, so load once more through it.
+  if (!window.crossOriginIsolated) {
+    if (!sessionStorage.getItem(ISOLATION_RELOAD_KEY)) {
+      sessionStorage.setItem(ISOLATION_RELOAD_KEY, "1");
+      location.reload();
+      return;
+    }
+    throw new Error("This page is not cross-origin isolated, so the engine cannot use shared memory.");
+  }
+  sessionStorage.removeItem(ISOLATION_RELOAD_KEY);
+  if (!WISP) return askForWisp();
   await transport;
   const placeId = new URLSearchParams(location.search).get("placeId");
   // The engine only joins experiences: without a place it logs "no startup

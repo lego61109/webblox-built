@@ -33,7 +33,7 @@ one server of it). Joining needs a signed-in Roblox session; see
 This fork loads its static front end from [jsDelivr](https://www.jsdelivr.com):
 
 - `webblox/host.js` and `webblox/host.css` from
-  `https://cdn.jsdelivr.net/gh/lego61109/webblox-built@main/webblox/`
+  `https://cdn.jsdelivr.net/gh/lego61109/webblox-built@v1.0.0/webblox/`
 - epoxy from `https://cdn.jsdelivr.net/npm/@mercuryworkshop/epoxy-transport@3.0.1/dist/index.mjs`
 
 With no engine on disk, the server streams every engine file from the current
@@ -50,10 +50,34 @@ engine needs, a service worker must come from the page's own origin, and the
 100 MB `WebClient.wasm` is far over jsDelivr's file size limit (and is
 Roblox's, so it is not in this repo).
 
-jsDelivr caches `@main` for up to about 12 hours. To pin a release, tag it
-(`git tag v1 && git push --tags`) and change `@main` to `@v1` in
-`webblox/index.html`. Keep `sw.js` on your server in step with the `host.js`
-it pairs with.
+The links are pinned to the git tag `v1.0.0`. For a new release, change the
+tag in `webblox/index.html`, commit, then tag that commit with the same name
+and push the tag (`git tag v1.0.1 && git push origin v1.0.1`). Keep `sw.js` on
+your server in step with the `host.js` it pairs with.
+
+## GitHub Pages
+
+The repo also runs as a static site:
+
+1. Settings → Pages → Build and deployment → Source: **Deploy from a branch**,
+   branch `main`, folder `/ (root)`. Save.
+2. Open `https://lego61109.github.io/webblox-built/` (it forwards to
+   `webblox/`, query string included, e.g. `?placeId=…`).
+3. Enter a Wisp server address when asked (`wss://…/wisp/`). It is remembered
+   in that browser; `?wisp=wss://…` sets it too.
+
+How it gets around what Pages cannot do:
+
+- **No COOP/COEP headers on Pages:** `sw.js` adds them to every same-origin
+  response, and the page reloads itself once so the worker is in control.
+- **No engine on Pages:** with no `engine/` folder on the host, `sw.js` takes
+  each engine file from Roblox's current production upload (directly if
+  Roblox allows CORS, otherwise over Wisp) and keeps it in the browser's Cache
+  API, so only the first load downloads the ~255 MB.
+- **No Wisp server on Pages:** you need one somewhere else. `bun start` from
+  this repo runs one limited to Roblox; behind HTTPS its address is
+  `wss://your.host/wisp/`. Roblox rate-limits per IP, and the IP it sees is the
+  Wisp server's.
 
 ## How it works
 
