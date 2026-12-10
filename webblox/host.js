@@ -64,7 +64,10 @@ function wispUrl() {
   const url = new URL(location.href);
   const given = url.searchParams.get("wisp");
   if (given !== null) {
+    // ?wisp=wss://… remembers that server; ?wisp=reset (or anything else)
+    // forgets the remembered one and goes back to the default.
     if (/^wss?:\/\//i.test(given)) localStorage.setItem(WISP_KEY, given);
+    else localStorage.removeItem(WISP_KEY);
     url.searchParams.delete("wisp");
     history.replaceState(history.state, "", url);
   }
@@ -266,7 +269,7 @@ async function upstream({ url, method, headers, body }) {
     epoxy.request(target, method, body && body.byteLength ? body : null, [...out], undefined),
     new Promise((_, reject) => {
       timer = setTimeout(
-        () => reject(new Error(`no answer from ${target.hostname} through the Wisp server ${WISP} in ${REQUEST_TIMEOUT_MS / 1000}s`)),
+        () => reject(new Error(`no answer from ${target.hostname} through the Wisp server ${WISP} in ${REQUEST_TIMEOUT_MS / 1000}s. If that is not a working Wisp server, open this page with ?wisp=reset to go back to the default, or ?wisp=wss://… for another.`)),
         REQUEST_TIMEOUT_MS,
       );
     }),
