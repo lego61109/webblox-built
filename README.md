@@ -25,7 +25,8 @@ bun start               # http://127.0.0.1:8080/blox/
 
 Open `/blox/`: it first asks for your `.ROBLOSECURITY` cookie, then shows a
 home page with your friends (who is online or in a game; click one in a
-game to join their server) and games, one row per Roblox category (Trending, Popular, your
+game to join their server; Add friends to search people and answer requests),
+an Avatar editor (items, outfits, R6/R15, skin colour) and games, one row per Roblox category (Trending, Popular, your
 recommendations), and a search box that finds Roblox games by name, or go
 straight to a game with `/blox/?placeId=<id>` (`&gameInstanceId=<job id>` for
 one server of it). Joining needs a signed-in Roblox session; see

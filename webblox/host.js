@@ -86,12 +86,27 @@ const WISP = wispUrl();
 // Epoxy waits forever on a Wisp server that never answers; give up instead.
 const REQUEST_TIMEOUT_MS = 30_000;
 
-const transport = !WISP ? new Promise(() => {}) : (async () => {
-  const { default: EpoxyTransport } = await import(EPOXY_URL);
-  const epoxy = new EpoxyTransport({ wisp: WISP });
-  await epoxy.init();
-  return epoxy;
-})();
+function connectWisp() {
+  if (!WISP) return new Promise(() => {});
+  const ready = (async () => {
+    const { default: EpoxyTransport } = await import(EPOXY_URL);
+    const epoxy = new EpoxyTransport({ wisp: WISP });
+    await epoxy.init();
+    return epoxy;
+  })();
+  ready.catch(() => {});
+  return ready;
+}
+let transport = connectWisp();
+
+// Epoxy's errors are Rust's ("Hyper client: … tls handshake eof"): the Wisp
+// server dropped the connection, usually because it is busy or limiting us.
+const CONNECTION_ERROR = /hyper|handshake|connect|eof|websocket|closed|reset|broken pipe/i;
+function readableError(error) {
+  const message = String(error?.message || error);
+  if (!CONNECTION_ERROR.test(message) || message.startsWith("Couldn't connect")) return error;
+  return new Error(`Couldn't connect to Roblox through the Wisp server (${WISP}): it closed the connection. Try again in a moment, or pick another server with the Wisp button in the corner.`);
+}
 
 // ---- Cookie jar ---------------------------------------------------------------
 // { name, value, domain, hostOnly, path, expires (ms, 0 = session) }
@@ -176,6 +191,7 @@ function storeSession(value, manual) {
 }
 
 function forgetSession() {
+  sessionStorage.removeItem(SESSION_OK_KEY);
   writeJar(readJar().filter((c) => c.name !== SESSION));
 }
 
@@ -263,17 +279,34 @@ async function upstream({ url, method, headers, body }) {
   const cookies = cookieHeader(target);
   if (cookies) out.set("cookie", cookies);
 
-  const epoxy = await transport;
-  let timer;
-  const response = await Promise.race([
-    epoxy.request(target, method, body && body.byteLength ? body : null, [...out], undefined),
-    new Promise((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error(`no answer from ${target.hostname} through the Wisp server ${WISP} in ${REQUEST_TIMEOUT_MS / 1000}s. If that is not a working Wisp server, change it with the Wisp button in the corner.`)),
-        REQUEST_TIMEOUT_MS,
-      );
-    }),
-  ]).finally(() => clearTimeout(timer));
+  // A dropped connection is retried twice, the second time over a fresh Wisp
+  // connection. A POST is only retried when it never got through (connect or
+  // TLS failure), so nothing is sent twice.
+  let response;
+  for (let attempt = 1; ; attempt++) {
+    const epoxy = await transport;
+    let timer;
+    try {
+      response = await Promise.race([
+        epoxy.request(target, method, body && body.byteLength ? body.slice(0) : null, [...out], undefined),
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(Object.assign(new Error(`no answer from ${target.hostname} through the Wisp server ${WISP} in ${REQUEST_TIMEOUT_MS / 1000}s. If that is not a working Wisp server, change it with the Wisp button in the corner.`), { timedOut: true })),
+            REQUEST_TIMEOUT_MS,
+          );
+        }),
+      ]);
+      break;
+    } catch (error) {
+      const message = String(error?.message || error);
+      const retry = attempt < 3 && !error?.timedOut && (method === "GET" || method === "HEAD" || /connect|handshake/i.test(message));
+      if (!retry) throw readableError(error);
+      if (attempt === 2) transport = connectWisp();
+      await new Promise((resolve) => setTimeout(resolve, attempt * 700));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   let data = await new Response(response.body).arrayBuffer();
 
   let jar = null;
@@ -359,7 +392,10 @@ function sessionFromDump(dump) {
 // Puts a candidate session in the jar and keeps it only if Roblox accepts it.
 async function trySession(value, manual) {
   storeSession(value, manual);
-  if (await sessionAccepted()) return true;
+  if (await sessionAccepted()) {
+    sessionStorage.setItem(SESSION_OK_KEY, String(Date.now()));
+    return true;
+  }
   forgetSession();
   return false;
 }
@@ -427,8 +463,25 @@ function askForSession(expired) {
 // Signing in on roblox.com in the Scramjet browser is the usual way in, so that
 // session wins (an account switched there follows here), unless one was
 // pasted here on purpose. The other is the fallback.
+// A cookie checked in the last 15 minutes (this tab) is not checked again, so
+// coming back from a game goes straight to the home page.
+const SESSION_OK_KEY = "blox.session-ok";
+
 async function ensureSession() {
   const saved = savedSession();
+  if (saved && Date.now() - Number(sessionStorage.getItem(SESSION_OK_KEY)) < 15 * 60_000) return;
+  try {
+    await checkSession(saved);
+    sessionStorage.setItem(SESSION_OK_KEY, String(Date.now()));
+  } catch (error) {
+    // Roblox unreachable for now: with a saved cookie, carry on (each part of
+    // the page says what failed and can be retried); without one, say why.
+    if (saved && CONNECTION_ERROR.test(String(error?.message || error))) return;
+    throw error;
+  }
+}
+
+async function checkSession(saved) {
   const manual = localStorage.getItem(MANUAL_KEY) === "1";
   const proxied = await proxySession();
   const order = manual ? [saved, proxied] : [proxied, saved];
@@ -498,9 +551,19 @@ async function robloxPost(url, data) {
   let result = await upstream({ url, method: "POST", headers, body: body.slice(0) });
   const csrf = result.status === 403 ? result.headers.find(([name]) => name === "x-csrf-token")?.[1] : null;
   if (csrf) result = await upstream({ url, method: "POST", headers: [...headers, ["x-csrf-token", csrf]], body: body.slice(0) });
+  const text = new TextDecoder().decode(result.body);
   if (result.status === 429) throw new Error("Roblox is rate-limiting the Wisp server. Try again in a minute.");
-  if (result.status !== 200) throw new Error(`Roblox answered HTTP ${result.status}`);
-  return JSON.parse(new TextDecoder().decode(result.body));
+  if (result.headers.some(([name]) => name === "rblx-challenge-id")) {
+    throw new Error("Roblox wants a verification check (captcha) for this. Do it once on roblox.com, then try again here.");
+  }
+  if (result.status !== 200) {
+    let reason = "";
+    try {
+      reason = JSON.parse(text).errors?.[0]?.message ?? "";
+    } catch {}
+    throw new Error(reason ? `Roblox: ${reason}` : `Roblox answered HTTP ${result.status}`);
+  }
+  return text ? JSON.parse(text) : {};
 }
 
 const chunks = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, i * size + size));
@@ -508,8 +571,26 @@ const chunks = (list, size) => Array.from({ length: Math.ceil(list.length / size
 // Presence types: 0 offline, 1 online, 2 in a game, 3 in Studio, 4 invisible.
 const IN_GAME = 2;
 
+let meRequest = null;
+function signedInUser() {
+  meRequest ??= robloxJson("https://users.roblox.com/v1/users/authenticated").catch((error) => {
+    meRequest = null;
+    throw error;
+  });
+  return meRequest;
+}
+
+async function headshots(ids) {
+  const out = new Map();
+  await Promise.all(chunks(ids, 100).map(async (userIds) => {
+    const page = await robloxJson(`https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${userIds.join(",")}&size=150x150&format=Webp&isCircular=true`).catch(() => ({ data: [] }));
+    for (const head of page.data ?? []) out.set(head.targetId, head.imageUrl);
+  }));
+  return out;
+}
+
 async function loadFriends() {
-  const me = await robloxJson("https://users.roblox.com/v1/users/authenticated");
+  const me = await signedInUser();
   const list = (await robloxJson(`https://friends.roblox.com/v1/users/${me.id}/friends`)).data ?? [];
   const ids = list.map((friend) => friend.id).filter(Number.isFinite);
   if (!ids.length) return [];
@@ -582,7 +663,18 @@ function friendsRow() {
   note.textContent = "Loading friends…";
   const list = document.createElement("ul");
   list.className = "friends-list";
-  section.append(heading, note, list);
+  const tools = document.createElement("div");
+  tools.className = "row-tools";
+  const add = document.createElement("button");
+  add.type = "button";
+  add.textContent = "Add friends";
+  add.addEventListener("click", openAddFriends);
+  tools.append(add);
+  const top = document.createElement("div");
+  top.className = "row-head";
+  top.append(heading, tools);
+  section.append(top, note, list);
+  loadFriendRequestCount(add);
   loadFriends().then(
     (friends) => {
       const online = friends.filter((friend) => friend.presence === IN_GAME || friend.presence === 1 || friend.presence === 3).length;
@@ -592,10 +684,442 @@ function friendsRow() {
       list.replaceChildren(...friends.map(friendItem));
     },
     (error) => {
-      note.textContent = `Couldn't load friends: ${error.message || error}`;
+      note.textContent = `Couldn't load friends: ${error.message || error} `;
+      note.append(retryButton(() => section.replaceWith(friendsRow())));
     },
   );
   return section;
+}
+
+function retryButton(onClick) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "link-button";
+  button.textContent = "Try again";
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+async function loadFriendRequestCount(button) {
+  const count = await robloxJson("https://friends.roblox.com/v1/user/friend-requests/count").catch(() => null);
+  if (count?.count > 0) button.textContent = `Add friends · ${count.count} request${count.count === 1 ? "" : "s"}`;
+}
+
+// ---- Adding friends: search by username, send requests, answer requests ----------
+
+function dialog(className, title, onClose) {
+  const shade = document.createElement("div");
+  shade.className = `panel ${className}`;
+  shade.innerHTML = `<div class="panel-box" role="dialog" aria-modal="true"><div class="panel-head"><h1></h1><button type="button" class="secondary close" aria-label="Close">×</button></div><div class="panel-body"></div></div>`;
+  shade.querySelector("h1").textContent = title;
+  const close = () => {
+    if (!shade.isConnected) return;
+    shade.remove();
+    onClose?.();
+  };
+  shade.querySelector(".close").addEventListener("click", close);
+  shade.addEventListener("click", (event) => {
+    if (event.target === shade) close();
+  });
+  document.addEventListener("keydown", function onKey(event) {
+    if (!shade.isConnected) return document.removeEventListener("keydown", onKey);
+    if (event.key === "Escape") close();
+  });
+  document.body.append(shade);
+  return { shade, body: shade.querySelector(".panel-body"), close };
+}
+
+function personItem(user, actions) {
+  const item = document.createElement("li");
+  item.className = "person";
+  const img = document.createElement("img");
+  img.alt = "";
+  if (user.avatar) img.src = user.avatar;
+  const text = document.createElement("div");
+  const name = document.createElement("strong");
+  name.textContent = user.displayName || user.name;
+  const handle = document.createElement("span");
+  handle.textContent = `@${user.name}`;
+  text.append(name, handle);
+  const buttons = document.createElement("div");
+  buttons.className = "person-actions";
+  const note = document.createElement("p");
+  note.className = "error";
+  for (const [label, run, kind] of actions) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    if (kind) button.className = kind;
+    button.addEventListener("click", async () => {
+      for (const other of buttons.querySelectorAll("button")) other.disabled = true;
+      note.textContent = "";
+      try {
+        buttons.replaceChildren(Object.assign(document.createElement("span"), { className: "done", textContent: await run() }));
+      } catch (error) {
+        note.textContent = error.message || String(error);
+        for (const other of buttons.querySelectorAll("button")) other.disabled = false;
+      }
+    });
+    buttons.append(button);
+  }
+  item.append(img, text, buttons, note);
+  return item;
+}
+
+const sendFriendRequest = (user) => async () => {
+  await robloxPost(`https://friends.roblox.com/v1/users/${user.id}/request-friendship`, { friendshipOriginSourceType: "PlayerSearch" });
+  return "Request sent";
+};
+
+async function findUsers(query) {
+  const found = new Map();
+  // An exact username first (the search API can miss it), then the search.
+  const exact = await robloxPost("https://users.roblox.com/v1/usernames/users", { usernames: [query], excludeBannedUsers: true }).catch(() => ({ data: [] }));
+  for (const user of exact.data ?? []) found.set(user.id, { id: user.id, name: user.name, displayName: user.displayName });
+  const search = await robloxJson(`https://users.roblox.com/v1/users/search?keyword=${encodeURIComponent(query)}&limit=10`).catch((error) => {
+    if (!found.size) throw error;
+    return { data: [] };
+  });
+  for (const user of search.data ?? []) if (!found.has(user.id)) found.set(user.id, { id: user.id, name: user.name, displayName: user.displayName });
+  const users = [...found.values()];
+  const heads = await headshots(users.map((user) => user.id));
+  for (const user of users) user.avatar = heads.get(user.id);
+  return users;
+}
+
+function openAddFriends() {
+  if (document.querySelector(".add-friends")) return;
+  // Accepting a request changes the friends list: redraw it on close.
+  let accepted = false;
+  const { body } = dialog("add-friends", "Add friends", () => {
+    if (accepted) document.querySelector(".friends-row")?.replaceWith(friendsRow());
+  });
+  body.innerHTML = `
+    <form class="panel-search">
+      <input type="search" placeholder="Username" aria-label="Roblox username" autocomplete="off" spellcheck="false" required>
+      <button type="submit">Search</button>
+    </form>
+    <p class="panel-status" role="status"></p>
+    <ul class="people search-people"></ul>
+    <h2>Friend requests</h2>
+    <p class="panel-status requests-status">Loading…</p>
+    <ul class="people request-people"></ul>`;
+  const form = body.querySelector("form");
+  const input = form.querySelector("input");
+  const status = body.querySelector(".panel-status");
+  const results = body.querySelector(".search-people");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const query = input.value.trim();
+    if (!query) return;
+    status.textContent = "Searching…";
+    results.replaceChildren();
+    try {
+      const [users, me] = await Promise.all([findUsers(query), signedInUser().catch(() => null)]);
+      status.textContent = users.length ? "" : "No one found with that name.";
+      results.replaceChildren(...users.map((user) => personItem(user, user.id === me?.id ? [] : [["Add friend", sendFriendRequest(user)]])));
+    } catch (error) {
+      status.textContent = `Search failed: ${error.message || error}`;
+    }
+  });
+  input.focus();
+  loadRequests(body.querySelector(".requests-status"), body.querySelector(".request-people"), () => {
+    accepted = true;
+  });
+}
+
+async function loadRequests(status, list, onAccept) {
+  try {
+    const page = await robloxJson("https://friends.roblox.com/v1/my/friends/requests?limit=50&sortOrder=Desc");
+    const requests = (page.data ?? []).map((user) => ({ id: user.id, name: user.name, displayName: user.displayName }));
+    const unnamed = requests.filter((user) => !user.name).map((user) => user.id);
+    if (unnamed.length) {
+      const named = await robloxPost("https://users.roblox.com/v1/users", { userIds: unnamed, excludeBannedUsers: false }).catch(() => ({ data: [] }));
+      const byId = new Map((named.data ?? []).map((user) => [user.id, user]));
+      for (const user of requests) if (!user.name) Object.assign(user, { name: byId.get(user.id)?.name ?? `User ${user.id}`, displayName: byId.get(user.id)?.displayName });
+    }
+    const heads = await headshots(requests.map((user) => user.id));
+    for (const user of requests) user.avatar = heads.get(user.id);
+    status.textContent = requests.length ? "" : "No friend requests.";
+    status.hidden = Boolean(requests.length);
+    list.replaceChildren(...requests.map((user) => personItem(user, [
+      ["Accept", async () => {
+        await robloxPost(`https://friends.roblox.com/v1/users/${user.id}/accept-friend-request`, {});
+        onAccept();
+        return "Friends now";
+      }],
+      ["Decline", async () => {
+        await robloxPost(`https://friends.roblox.com/v1/users/${user.id}/decline-friend-request`, {});
+        return "Declined";
+      }, "secondary"],
+    ])));
+  } catch (error) {
+    status.textContent = `Couldn't load friend requests: ${error.message || error}`;
+  }
+}
+
+// ---- Avatar editor ------------------------------------------------------------
+
+// Tabs: inventory asset types (inventory API names), or the saved outfits.
+const AVATAR_TABS = [
+  ["Accessories", ["Hat", "HairAccessory", "FaceAccessory", "NeckAccessory", "ShoulderAccessory", "FrontAccessory", "BackAccessory", "WaistAccessory"]],
+  ["Clothing", ["Shirt", "Pants", "TShirt"]],
+  ["Layered", ["TShirtAccessory", "ShirtAccessory", "PantsAccessory", "JacketAccessory", "SweaterAccessory", "ShortsAccessory", "DressSkirtAccessory", "LeftShoeAccessory", "RightShoeAccessory"]],
+  ["Head & body", ["Head", "DynamicHead", "Face", "Torso", "RightArm", "LeftArm", "LeftLeg", "RightLeg"]],
+  ["Animations", ["ClimbAnimation", "FallAnimation", "IdleAnimation", "JumpAnimation", "RunAnimation", "SwimAnimation", "WalkAnimation", "MoodAnimation"]],
+  ["Outfits", null],
+];
+// Types you can only wear one of: wearing a new one takes the old one off.
+const ONE_OF = new Set(["Shirt", "Pants", "TShirt", "Head", "DynamicHead", "Face", "Torso", "RightArm", "LeftArm", "LeftLeg", "RightLeg",
+  "ClimbAnimation", "FallAnimation", "IdleAnimation", "JumpAnimation", "RunAnimation", "SwimAnimation", "WalkAnimation", "MoodAnimation"]);
+const SKIN_TONES = ["F8D9C6", "EAB892", "CC8E69", "A3684F", "7C5C46", "5A3A2B", "F2F3F3", "A3A2A5", "FDEA8D", "0D69AC"];
+const BODY_PARTS = ["headColor3", "torsoColor3", "rightArmColor3", "leftArmColor3", "rightLegColor3", "leftLegColor3"];
+
+async function currentAvatar() {
+  const avatar = await robloxJson("https://avatar.roblox.com/v2/avatar/avatar").catch(() => robloxJson("https://avatar.roblox.com/v1/avatar"));
+  return { type: avatar.playerAvatarType, assets: avatar.assets ?? [], colors: avatar.bodyColor3s ?? null };
+}
+
+async function wearAssets(assets) {
+  let result;
+  try {
+    result = await robloxPost("https://avatar.roblox.com/v2/avatar/set-wearing-assets", { assets: assets.map(({ id, meta }) => (meta ? { id, meta } : { id })) });
+  } catch (error) {
+    if (!/HTTP 404|HTTP 405/.test(error.message)) throw error;
+    result = await robloxPost("https://avatar.roblox.com/v1/avatar/set-wearing-assets", { assetIds: assets.map(({ id }) => id) });
+  }
+  const invalid = result.invalidAssetIds ?? (result.invalidAssets ?? []).map((asset) => asset.id);
+  if (result.success === false || invalid.length) throw new Error("Roblox wouldn't put that on (too many of that kind, or it doesn't fit this body type).");
+}
+
+async function itemThumbs(ids) {
+  const out = new Map();
+  await Promise.all(chunks(ids, 100).map(async (assetIds) => {
+    const page = await robloxJson(`https://thumbnails.roblox.com/v1/assets?assetIds=${assetIds.join(",")}&returnPolicy=PlaceHolder&size=150x150&format=Webp&isCircular=false`).catch(() => ({ data: [] }));
+    for (const thumb of page.data ?? []) out.set(thumb.targetId, thumb.imageUrl);
+  }));
+  return out;
+}
+
+async function inventory(userId, types, cursor) {
+  const url = new URL(`https://inventory.roblox.com/v2/users/${userId}/inventory`);
+  url.searchParams.set("assetTypes", types.join(","));
+  url.searchParams.set("limit", "100");
+  url.searchParams.set("sortOrder", "Desc");
+  if (cursor) url.searchParams.set("cursor", cursor);
+  const page = await robloxJson(url.href);
+  const seen = new Set();
+  const items = (page.data ?? [])
+    .map((item) => {
+      const type = typeof item.assetType === "string" ? item.assetType : item.assetType?.name;
+      return { id: item.assetId, name: item.assetName ?? item.name ?? "Item", type: types.includes(type) ? type : types.length === 1 ? types[0] : null };
+    })
+    .filter((item) => item.id && !seen.has(item.id) && seen.add(item.id));
+  const thumbs = await itemThumbs(items.map((item) => item.id));
+  for (const item of items) item.thumb = thumbs.get(item.id);
+  return { items, next: page.nextPageCursor || null };
+}
+
+async function outfits(userId) {
+  const page = await robloxJson(`https://avatar.roblox.com/v1/users/${userId}/outfits?page=1&itemsPerPage=50&isEditable=true`)
+    .catch(() => robloxJson(`https://avatar.roblox.com/v2/avatar/users/${userId}/outfits?page=1&itemsPerPage=50&outfitType=Avatar`));
+  const list = (page.data ?? []).map((outfit) => ({ id: outfit.id, name: outfit.name, outfit: true }));
+  const thumbs = new Map();
+  await Promise.all(chunks(list.map((outfit) => outfit.id), 100).map(async (ids) => {
+    const res = await robloxJson(`https://thumbnails.roblox.com/v1/users/outfits?userOutfitIds=${ids.join(",")}&size=150x150&format=Webp&isCircular=false`).catch(() => ({ data: [] }));
+    for (const thumb of res.data ?? []) thumbs.set(thumb.targetId, thumb.imageUrl);
+  }));
+  for (const outfit of list) outfit.thumb = thumbs.get(outfit.id);
+  return list;
+}
+
+async function wearOutfit(id) {
+  const details = await robloxJson(`https://avatar.roblox.com/v3/outfits/${id}/details`).catch(() => robloxJson(`https://avatar.roblox.com/v1/outfits/${id}/details`));
+  if (details.playerAvatarType) await robloxPost("https://avatar.roblox.com/v1/avatar/set-player-avatar-type", { playerAvatarType: details.playerAvatarType });
+  if (details.bodyColor3s) await robloxPost("https://avatar.roblox.com/v2/avatar/set-body-colors", details.bodyColor3s).catch(() => {});
+  await wearAssets(details.assets ?? []);
+}
+
+// The rendered avatar, after asking Roblox to redraw it. Rendering takes a few
+// seconds; the thumbnail answers "Pending" until then.
+async function avatarImage(userId, redraw) {
+  if (redraw) await robloxPost("https://avatar.roblox.com/v1/avatar/redraw-thumbnail", {}).catch(() => {});
+  for (let tries = 0; tries < 12; tries++) {
+    const page = await robloxJson(`https://thumbnails.roblox.com/v1/users/avatar?userIds=${userId}&size=420x420&format=Png&isCircular=false&_=${Date.now()}`).catch(() => null);
+    const thumb = page?.data?.[0];
+    if (thumb?.state === "Completed" && thumb.imageUrl) return thumb.imageUrl;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+  return null;
+}
+
+async function openAvatarEditor() {
+  if (document.querySelector(".avatar-editor")) return;
+  const { body } = dialog("avatar-editor", "Avatar");
+  body.innerHTML = `
+    <div class="avatar-layout">
+      <aside class="avatar-side">
+        <div class="avatar-preview"><img alt="Your avatar"><span class="avatar-busy" hidden>Updating…</span></div>
+        <div class="avatar-type" role="group" aria-label="Body type">
+          <button type="button" data-type="R6">R6</button>
+          <button type="button" data-type="R15">R15</button>
+        </div>
+        <div class="skin" role="group" aria-label="Skin colour"></div>
+        <p class="error avatar-error" role="alert"></p>
+      </aside>
+      <section class="avatar-items">
+        <nav class="avatar-tabs" role="tablist"></nav>
+        <p class="panel-status avatar-status" role="status">Loading…</p>
+        <ul class="item-grid"></ul>
+        <button type="button" class="home-more avatar-more" hidden>Show more</button>
+      </section>
+    </div>`;
+  const preview = body.querySelector(".avatar-preview img");
+  const busy = body.querySelector(".avatar-busy");
+  const error = body.querySelector(".avatar-error");
+  const status = body.querySelector(".avatar-status");
+  const grid = body.querySelector(".item-grid");
+  const more = body.querySelector(".avatar-more");
+  const tabs = body.querySelector(".avatar-tabs");
+  let me;
+  let avatar;
+  let tab = AVATAR_TABS[0];
+  let cursor = null;
+
+  const worn = () => new Set(avatar.assets.map((asset) => asset.id));
+  const markWorn = () => {
+    const on = worn();
+    for (const item of grid.querySelectorAll("button[data-id]")) item.classList.toggle("worn", !item.dataset.outfit && on.has(Number(item.dataset.id)));
+    for (const button of body.querySelectorAll(".avatar-type button")) button.classList.toggle("on", button.dataset.type === avatar.type);
+  };
+  let drawing = 0;
+  const redraw = async () => {
+    const mine = ++drawing;
+    busy.hidden = false;
+    const url = await avatarImage(me.id, true);
+    if (mine !== drawing) return;
+    busy.hidden = true;
+    if (url) preview.src = url;
+  };
+  // Every change: send it, then reread what Roblox actually has on.
+  const change = async (run) => {
+    error.textContent = "";
+    body.classList.add("saving");
+    try {
+      await run();
+    } catch (err) {
+      error.textContent = err.message || String(err);
+    }
+    try {
+      avatar = await currentAvatar();
+      markWorn();
+    } catch {}
+    body.classList.remove("saving");
+    redraw();
+  };
+
+  const tile = (item) => {
+    const li = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.id = String(item.id);
+    if (item.outfit) button.dataset.outfit = "1";
+    button.title = item.name;
+    const img = document.createElement("img");
+    img.alt = "";
+    img.loading = "lazy";
+    if (item.thumb) img.src = item.thumb;
+    const name = document.createElement("span");
+    name.textContent = item.name;
+    button.append(img, name);
+    button.addEventListener("click", () => change(async () => {
+      if (item.outfit) return wearOutfit(item.id);
+      const on = worn().has(item.id);
+      const type = item.type ?? null;
+      let next = avatar.assets.filter((asset) => asset.id !== item.id);
+      if (!on) {
+        if (type && ONE_OF.has(type)) next = next.filter((asset) => asset.assetType?.name !== type);
+        next.push({ id: item.id });
+      }
+      await wearAssets(next);
+    }));
+    li.append(button);
+    return li;
+  };
+
+  const load = async (fresh) => {
+    if (fresh) {
+      grid.replaceChildren();
+      cursor = null;
+    }
+    more.hidden = true;
+    status.hidden = false;
+    status.textContent = "Loading…";
+    try {
+      if (!tab[1]) {
+        const list = await outfits(me.id);
+        grid.replaceChildren(...list.map(tile));
+        status.textContent = list.length ? "" : "No saved outfits. Save one on roblox.com.";
+      } else {
+        // Asks for each type in its own request when the type isn't in the
+        // answer, so a worn item's type is always known (for ONE_OF).
+        const page = await inventory(me.id, tab[1], cursor);
+        if (page.items.some((item) => !item.type) && tab[1].length > 1 && !cursor) {
+          const typed = await Promise.all(tab[1].map((type) => inventory(me.id, [type]).then((p) => p.items.map((item) => ({ ...item, type }))).catch(() => [])));
+          grid.replaceChildren(...typed.flat().map(tile));
+        } else {
+          grid.append(...page.items.map(tile));
+          cursor = page.next;
+          more.hidden = !cursor;
+        }
+        status.textContent = grid.children.length ? "" : "Nothing of this kind in your inventory.";
+      }
+      status.hidden = !status.textContent;
+      markWorn();
+    } catch (err) {
+      status.textContent = `Couldn't load your items: ${err.message || err}`;
+    }
+  };
+  more.addEventListener("click", () => load(false));
+
+  for (const entry of AVATAR_TABS) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.role = "tab";
+    button.textContent = entry[0];
+    button.addEventListener("click", () => {
+      tab = entry;
+      for (const other of tabs.children) other.setAttribute("aria-selected", String(other === button));
+      load(true);
+    });
+    tabs.append(button);
+  }
+  tabs.firstChild.setAttribute("aria-selected", "true");
+  for (const button of body.querySelectorAll(".avatar-type button")) {
+    button.addEventListener("click", () => change(() => robloxPost("https://avatar.roblox.com/v1/avatar/set-player-avatar-type", { playerAvatarType: button.dataset.type })));
+  }
+  const skin = body.querySelector(".skin");
+  for (const hex of SKIN_TONES) {
+    const swatch = document.createElement("button");
+    swatch.type = "button";
+    swatch.style.background = `#${hex}`;
+    swatch.title = "Skin colour";
+    swatch.setAttribute("aria-label", `Skin colour #${hex}`);
+    swatch.addEventListener("click", () => change(() => robloxPost("https://avatar.roblox.com/v2/avatar/set-body-colors", Object.fromEntries(BODY_PARTS.map((part) => [part, hex])))));
+    skin.append(swatch);
+  }
+
+  try {
+    [me, avatar] = await Promise.all([signedInUser(), currentAvatar()]);
+  } catch (err) {
+    status.textContent = `Couldn't load your avatar: ${err.message || err}`;
+    return;
+  }
+  markWorn();
+  avatarImage(me.id, false).then((url) => {
+    if (url) preview.src = url;
+  });
+  load(true);
 }
 
 // ---- Home: Roblox's explore sorts (Trending, Popular, …), one row each --------
@@ -657,7 +1181,8 @@ function showHome(home, status) {
       next = page.next;
       status.textContent = page.sorts.length || token ? "" : "Roblox returned no games. Search instead.";
     } catch (error) {
-      status.textContent = `Couldn't load games: ${error.message || error}`;
+      status.textContent = `Couldn't load games: ${error.message || error} `;
+      status.append(retryButton(() => load(token)));
     }
     more.hidden = !next;
     more.disabled = false;
@@ -705,6 +1230,7 @@ function showLauncher() {
     <form role="search">
       <input type="search" placeholder="Search Roblox games" aria-label="Search Roblox games by name" autocomplete="off" spellcheck="false">
       <button type="submit">Search</button>
+      <button type="button" class="avatar-open">Avatar</button>
       <button type="button" class="sign-out" title="Forget your Roblox cookie on this browser">Sign out</button>
     </form>
     <p class="launcher-status" role="status"></p>
@@ -728,6 +1254,7 @@ function showLauncher() {
     home.hidden = false;
   };
   results.querySelector(".home-back").addEventListener("click", backHome);
+  launcher.querySelector(".avatar-open").addEventListener("click", openAvatarEditor);
   launcher.querySelector(".sign-out").addEventListener("click", () => {
     forgetSession();
     localStorage.removeItem(MANUAL_KEY);
@@ -943,5 +1470,12 @@ async function boot() {
 wispSettings();
 boot().catch((error) => {
   console.error("[blox]", error);
-  say(error.message || String(error));
+  say(readableError(error).message || String(error));
+  if (document.querySelector(".try-again")) return;
+  const again = document.createElement("button");
+  again.type = "button";
+  again.className = "try-again";
+  again.textContent = "Try again";
+  again.addEventListener("click", () => location.reload());
+  status.after(again);
 });
