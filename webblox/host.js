@@ -57,9 +57,8 @@ const say = (text) => {
 
 // Opened with ?wisp=<server> (the opener may be on another origin, so
 // localStorage cannot carry it), the page remembers that server for the joins
-// that follow. Otherwise the page's <meta name="blox-wisp">, then /wisp/ on
-// this host, which server.ts serves. A static host (GitHub Pages) has no
-// /wisp/, so there the page asks for a server instead (null).
+// that follow. Otherwise /wisp/ on this host, which server.ts serves; on
+// GitHub Pages, the default below.
 
 function wispUrl() {
   const url = new URL(location.href);
@@ -71,9 +70,12 @@ function wispUrl() {
   }
   const stored = localStorage.getItem(WISP_KEY);
   if (stored && /^wss?:\/\//i.test(stored)) return stored;
-  const meta = document.querySelector('meta[name="blox-wisp"]')?.content?.trim();
-  if (meta && /^wss?:\/\//i.test(meta)) return meta;
-  if (location.hostname.endsWith(".github.io")) return null;
+  // A static host (GitHub Pages) has no /wisp/ of its own: use the default
+  // in index.html's <meta name="blox-wisp">, or ask if there is none.
+  if (location.hostname.endsWith(".github.io")) {
+    const meta = document.querySelector('meta[name="blox-wisp"]')?.content?.trim();
+    return meta && /^wss?:\/\//i.test(meta) ? meta : null;
+  }
   return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/wisp/`;
 }
 

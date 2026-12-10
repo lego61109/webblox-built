@@ -63,8 +63,12 @@ The repo also runs as a static site:
    branch `main`, folder `/ (root)`. Save.
 2. Open `https://lego61109.github.io/webblox-built/` (it forwards to
    `webblox/`, query string included, e.g. `?placeId=…`).
-3. Enter a Wisp server address when asked (`wss://…/wisp/`). It is remembered
-   in that browser; `?wisp=wss://…` sets it too.
+3. It uses the public Wisp server `wss://wisp.mercurywork.shop/` by default
+   (`<meta name="blox-wisp">` in `webblox/index.html`; empty it to have the
+   page ask instead). It is shared, so Roblox may rate-limit it; open the page
+   with `?wisp=wss://your.server/wisp/` to use your own (remembered in that
+   browser). TLS ends in your browser, so the Wisp server never sees your
+   Roblox session.
 
 How it gets around what Pages cannot do:
 
