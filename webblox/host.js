@@ -365,7 +365,7 @@ async function trySession(value, manual) {
 }
 
 // Joining needs a signed-in account (gamejoin answers 524 "Not authorized"
-// otherwise), so this runs before the engine starts and only then.
+// otherwise), so this runs first, on the front page, before any game.
 function askForSession(expired) {
   return new Promise((resolve) => {
     const shade = document.createElement("div");
@@ -373,9 +373,9 @@ function askForSession(expired) {
     shade.innerHTML = `
       <form novalidate aria-labelledby="session-title">
         <h1 id="session-title"></h1>
-        <p>If this site has a proxy browser, sign in to roblox.com there (choose the email one-time code), then press Sign in here.</p>
-        <p>Or paste the value of your <code>.ROBLOSECURITY</code> cookie. It stays in this browser and is sent only to Roblox, encrypted end to end.</p>
-        <input name="cookie" type="password" autocomplete="off" spellcheck="false" aria-label=".ROBLOSECURITY (optional)" aria-describedby="session-error">
+        <p>Paste the value of your <code>.ROBLOSECURITY</code> cookie to play. It stays in this browser and is sent only to Roblox, encrypted end to end. Anyone with this cookie can use your account, so only paste it on a copy of this site you trust.</p>
+        <input name="cookie" type="password" autocomplete="off" spellcheck="false" placeholder="_|WARNING:-DO-NOT-SHARE-THIS.…" aria-label=".ROBLOSECURITY cookie" aria-describedby="session-error">
+        <p class="hint">Signed in to roblox.com in this site's proxy browser instead? Leave it empty and press Sign in.</p>
         <p class="error" id="session-error" role="alert"></p>
         <div class="actions">
           <button type="button" class="secondary">Back</button>
@@ -386,7 +386,9 @@ function askForSession(expired) {
     const input = form.querySelector("input");
     const error = form.querySelector(".error");
     const [back, submit] = form.querySelectorAll("button");
-    form.querySelector("h1").textContent = expired ? "Your Roblox session expired" : "Sign in to Roblox";
+    form.querySelector("h1").textContent = expired ? "Your Roblox cookie expired" : "Enter your Roblox cookie";
+    // On the front page there is nothing to go back to.
+    if (!new URLSearchParams(location.search).get("placeId")) back.hidden = true;
     const fail = (text) => {
       error.textContent = text;
       input.setAttribute("aria-invalid", "true");
@@ -437,14 +439,6 @@ async function ensureSession() {
 }
 
 // ---- Launcher -----------------------------------------------------------------
-
-const GAME_LINK = /roblox\.com\/(?:[a-z]{2}\/)?games\/([1-9]\d{0,18})/i;
-
-function placeFromInput(text) {
-  const value = text.trim();
-  if (/^[1-9]\d{0,18}$/.test(value)) return value;
-  return GAME_LINK.exec(value)?.[1] ?? null;
-}
 
 async function robloxJson(url) {
   const result = await upstream({ url, method: "GET", headers: [["accept", "application/json"]], body: null });
@@ -600,8 +594,9 @@ function showLauncher() {
   launcher.className = "launcher";
   launcher.innerHTML = `
     <form role="search">
-      <input type="search" placeholder="Search games or paste a game link" aria-label="Search games or paste a game link" autocomplete="off" spellcheck="false">
+      <input type="search" placeholder="Search Roblox games" aria-label="Search Roblox games by name" autocomplete="off" spellcheck="false">
       <button type="submit">Search</button>
+      <button type="button" class="sign-out" title="Forget your Roblox cookie on this browser">Sign out</button>
     </form>
     <p class="launcher-status" role="status"></p>
     <div class="search-results" hidden>
@@ -624,13 +619,16 @@ function showLauncher() {
     home.hidden = false;
   };
   results.querySelector(".home-back").addEventListener("click", backHome);
+  launcher.querySelector(".sign-out").addEventListener("click", () => {
+    forgetSession();
+    localStorage.removeItem(MANUAL_KEY);
+    location.reload();
+  });
   input.addEventListener("input", () => {
     if (!input.value.trim() && !results.hidden) backHome();
   });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const place = placeFromInput(input.value);
-    if (place) return play(place);
     const query = input.value.trim();
     if (!query) return;
     const current = ++search;
@@ -784,12 +782,13 @@ async function boot() {
   sessionStorage.removeItem(ISOLATION_RELOAD_KEY);
   if (!WISP) return askForWisp();
   await transport;
+  // The Roblox cookie comes first, on every page, the front one included.
+  say("Checking your Roblox session…");
+  await ensureSession();
   const placeId = new URLSearchParams(location.search).get("placeId");
   // The engine only joins experiences: without a place it logs "no startup
   // place id" and exits, so pick one here first.
   if (!placeId || !/^[1-9]\d{0,18}$/.test(placeId)) return showLauncher();
-  say("Checking your Roblox session…");
-  await ensureSession();
   say("Starting…");
   // What Roblox's WasmLoader.js leaves behind for WasmPlayer.js. channel null
   // keeps the engine on the production flags and channel.

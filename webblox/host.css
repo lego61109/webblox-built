@@ -58,7 +58,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #18191c; c
 .session button.secondary { background: #3a3c40; }
 .session button:disabled { opacity: 0.6; cursor: default; }
 
-/* No place to join yet: search Roblox or paste a game link. */
+/* No place to join yet: the home page and game search. */
 #loading-overlay[hidden], body:has(.launcher) #canvas { display: none; }
 body:has(.launcher) { overflow: auto; }
 .launcher { width: min(94vw, 1200px); margin: 0 auto; padding: 32px 0; }
@@ -93,6 +93,10 @@ body:has(.launcher) { overflow: auto; }
 }
 .home-more:disabled { opacity: 0.6; cursor: default; }
 .home-more[hidden], .search-results[hidden], .home[hidden] { display: none; }
+
+.session .hint { color: #999; font-size: 13px; }
+.session button[hidden] { display: none; }
+.launcher form .sign-out { background: #3a3c40; font-weight: 400; }
 
 /* Wisp server settings: a small corner button on every screen, above the game
    and the sign-in dialog. */

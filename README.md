@@ -23,9 +23,9 @@ bun start               # http://127.0.0.1:8080/blox/
 `PORT` and `HOST` change where it listens. The page must be served over HTTPS
 (or from `localhost`) for service workers and `SharedArrayBuffer`.
 
-Open `/blox/` for a home page of games, one row per Roblox category
-(Trending, Popular, and your recommendations when signed in), plus search or
-a pasted game link, or go
+Open `/blox/`: it first asks for your `.ROBLOSECURITY` cookie, then shows a
+home page of games, one row per Roblox category (Trending, Popular, your
+recommendations), and a search box that finds Roblox games by name, or go
 straight to a game with `/blox/?placeId=<id>` (`&gameInstanceId=<job id>` for
 one server of it). Joining needs a signed-in Roblox session; see
 [Signing in](#signing-in).
