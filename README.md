@@ -24,7 +24,8 @@ bun start               # http://127.0.0.1:8080/blox/
 (or from `localhost`) for service workers and `SharedArrayBuffer`.
 
 Open `/blox/`: it first asks for your `.ROBLOSECURITY` cookie, then shows a
-home page of games, one row per Roblox category (Trending, Popular, your
+home page with your friends (who is online or in a game; click one in a
+game to join their server) and games, one row per Roblox category (Trending, Popular, your
 recommendations), and a search box that finds Roblox games by name, or go
 straight to a game with `/blox/?placeId=<id>` (`&gameInstanceId=<job id>` for
 one server of it). Joining needs a signed-in Roblox session; see

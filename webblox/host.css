@@ -98,6 +98,23 @@ body:has(.launcher) { overflow: auto; }
 .session button[hidden] { display: none; }
 .launcher form .sign-out { background: #3a3c40; font-weight: 400; }
 
+/* Friends: round avatars, in-game first; ring colour shows presence. */
+.friends-list { display: flex; gap: 14px; overflow-x: auto; overscroll-behavior-x: contain; padding-bottom: 8px; list-style: none; }
+.friend {
+  display: grid; justify-items: center; gap: 3px; width: 96px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: center; cursor: pointer;
+}
+.friend:disabled { cursor: default; }
+.friend img { width: 84px; height: 84px; border: 3px solid transparent; border-radius: 50%; background: #2b2d31; object-fit: cover; }
+.friend.online img { border-color: #00b06f; }
+.friend.in-game img { border-color: #335fff; }
+.friend .name, .friend .meta { overflow: hidden; width: 100%; text-overflow: ellipsis; white-space: nowrap; }
+.friend .name { font-size: 14px; font-weight: 600; }
+.friend .meta { color: #999; font-size: 12px; }
+.friend.in-game .meta { color: #8aa4ff; }
+.friend.online .meta { color: #4fd1a1; }
+.friend:not(:disabled):hover img, .friend:focus-visible img { outline: 2px solid #fff; }
+.friends-row .launcher-status[hidden] { display: none; }
+
 /* Wisp server settings: a small corner button on every screen, above the game
    and the sign-in dialog. */
 .corner-button {

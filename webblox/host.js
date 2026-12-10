@@ -489,6 +489,115 @@ async function withIcons(games) {
   return games.map((game) => ({ ...game, icon: iconOf.get(game.universeId) }));
 }
 
+// ---- Friends ------------------------------------------------------------------
+
+// Roblox answers a first POST with 403 and the CSRF token to repeat it with.
+async function robloxPost(url, data) {
+  const body = new TextEncoder().encode(JSON.stringify(data)).buffer;
+  const headers = [["accept", "application/json"], ["content-type", "application/json"]];
+  let result = await upstream({ url, method: "POST", headers, body: body.slice(0) });
+  const csrf = result.status === 403 ? result.headers.find(([name]) => name === "x-csrf-token")?.[1] : null;
+  if (csrf) result = await upstream({ url, method: "POST", headers: [...headers, ["x-csrf-token", csrf]], body: body.slice(0) });
+  if (result.status === 429) throw new Error("Roblox is rate-limiting the Wisp server. Try again in a minute.");
+  if (result.status !== 200) throw new Error(`Roblox answered HTTP ${result.status}`);
+  return JSON.parse(new TextDecoder().decode(result.body));
+}
+
+const chunks = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, i * size + size));
+
+// Presence types: 0 offline, 1 online, 2 in a game, 3 in Studio, 4 invisible.
+const IN_GAME = 2;
+
+async function loadFriends() {
+  const me = await robloxJson("https://users.roblox.com/v1/users/authenticated");
+  const list = (await robloxJson(`https://friends.roblox.com/v1/users/${me.id}/friends`)).data ?? [];
+  const ids = list.map((friend) => friend.id).filter(Number.isFinite);
+  if (!ids.length) return [];
+  const byId = new Map(list.map((friend) => [friend.id, { id: friend.id, name: friend.name, displayName: friend.displayName }]));
+  // The friends list may leave names out; the users API fills them in.
+  const unnamed = ids.filter((id) => !byId.get(id).name);
+  const [names, presences, heads] = await Promise.all([
+    Promise.all(chunks(unnamed, 100).map((userIds) => robloxPost("https://users.roblox.com/v1/users", { userIds, excludeBannedUsers: false }).catch(() => ({ data: [] })))),
+    Promise.all(chunks(ids, 50).map((userIds) => robloxPost("https://presence.roblox.com/v1/presence/users", { userIds }).catch(() => ({ userPresences: [] })))),
+    Promise.all(chunks(ids, 100).map((userIds) => robloxJson(`https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${userIds.join(",")}&size=150x150&format=Webp&isCircular=true`).catch(() => ({ data: [] })))),
+  ]);
+  for (const user of names.flatMap((page) => page.data ?? [])) Object.assign(byId.get(user.id) ?? {}, { name: user.name, displayName: user.displayName });
+  for (const presence of presences.flatMap((page) => page.userPresences ?? [])) {
+    const friend = byId.get(presence.userId);
+    if (!friend) continue;
+    friend.presence = presence.userPresenceType;
+    friend.location = presence.lastLocation || "";
+    friend.placeId = presence.rootPlaceId || presence.placeId || null;
+    friend.gameId = presence.gameId || null;
+  }
+  for (const head of heads.flatMap((page) => page.data ?? [])) {
+    const friend = byId.get(head.targetId);
+    if (friend) friend.avatar = head.imageUrl;
+  }
+  const rank = (friend) => (friend.presence === IN_GAME ? 0 : friend.presence === 1 || friend.presence === 3 ? 1 : 2);
+  return [...byId.values()].sort((a, b) => rank(a) - rank(b) || String(a.displayName || a.name).localeCompare(String(b.displayName || b.name)));
+}
+
+function joinFriend(friend) {
+  const url = new URL(ROOT.href);
+  url.searchParams.set("placeId", String(friend.placeId));
+  if (friend.gameId && /^[A-Za-z0-9-]{1,64}$/.test(friend.gameId)) url.searchParams.set("gameInstanceId", friend.gameId);
+  location.assign(url);
+}
+
+function friendItem(friend) {
+  const item = document.createElement("li");
+  const button = document.createElement("button");
+  button.type = "button";
+  const state = friend.presence === IN_GAME ? "in-game" : friend.presence === 1 || friend.presence === 3 ? "online" : "offline";
+  button.className = `friend ${state}`;
+  const avatar = document.createElement("img");
+  avatar.alt = "";
+  avatar.loading = "lazy";
+  if (friend.avatar) avatar.src = friend.avatar;
+  const name = document.createElement("span");
+  name.className = "name";
+  name.textContent = friend.displayName || friend.name || `User ${friend.id}`;
+  const status = document.createElement("span");
+  status.className = "meta";
+  status.textContent = state === "in-game" ? friend.location || "In a game" : state === "online" ? "Online" : "Offline";
+  button.append(avatar, name, status);
+  const joinable = state === "in-game" && friend.placeId;
+  button.title = joinable
+    ? `Join ${name.textContent}${friend.location ? ` in ${friend.location}` : ""}`
+    : `${name.textContent}${friend.name && friend.displayName && friend.name !== friend.displayName ? ` (@${friend.name})` : ""}`;
+  if (joinable) button.addEventListener("click", () => joinFriend(friend));
+  else button.disabled = true;
+  item.append(button);
+  return item;
+}
+
+function friendsRow() {
+  const section = document.createElement("section");
+  section.className = "home-row friends-row";
+  const heading = document.createElement("h2");
+  heading.textContent = "Friends";
+  const note = document.createElement("p");
+  note.className = "launcher-status";
+  note.textContent = "Loading friends…";
+  const list = document.createElement("ul");
+  list.className = "friends-list";
+  section.append(heading, note, list);
+  loadFriends().then(
+    (friends) => {
+      const online = friends.filter((friend) => friend.presence === IN_GAME || friend.presence === 1 || friend.presence === 3).length;
+      heading.textContent = `Friends (${friends.length})${online ? ` · ${online} online` : ""}`;
+      note.textContent = friends.length ? "" : "No friends yet.";
+      note.hidden = Boolean(friends.length);
+      list.replaceChildren(...friends.map(friendItem));
+    },
+    (error) => {
+      note.textContent = `Couldn't load friends: ${error.message || error}`;
+    },
+  );
+  return section;
+}
+
 // ---- Home: Roblox's explore sorts (Trending, Popular, …), one row each --------
 
 const EXPLORE_SESSION = crypto.randomUUID();
@@ -536,7 +645,7 @@ function showHome(home, status) {
   more.className = "home-more";
   more.textContent = "Show more";
   more.hidden = true;
-  home.replaceChildren(more);
+  home.replaceChildren(friendsRow(), more);
   async function load(token) {
     if (loading) return;
     loading = true;
