@@ -678,6 +678,40 @@ function askForWisp() {
   input.focus();
 }
 
+// ---- Leaving a game -------------------------------------------------------------
+
+function goHome() {
+  location.assign(ROOT.href);
+}
+
+// Once a game is running, every way out of it lands back on the home page:
+// the engine's Leave (as an app it closes its window, navigates away to
+// roblox.com or reloads), the Leave on a join error, the loading screen's ×,
+// and a Home button in the corner.
+function returnHomeOnLeave() {
+  window.close = goHome;
+  document.getElementById("loading-error-leave")?.addEventListener("click", goHome);
+  document.getElementById("loading-cancel")?.addEventListener("click", goHome);
+  // The Navigation API sees navigations the page starts itself (not the
+  // browser's own reload or back), so the player can still press F5.
+  window.navigation?.addEventListener("navigate", (event) => {
+    if (!event.cancelable || event.navigationType === "traverse") return;
+    const target = new URL(event.destination.url);
+    const ours = target.origin === location.origin && target.pathname.startsWith(ROOT.pathname);
+    if (ours && event.navigationType !== "reload") return;
+    if (ours && target.searchParams.get("placeId") === null) return;
+    event.preventDefault();
+    goHome();
+  });
+  const home = document.createElement("button");
+  home.type = "button";
+  home.className = "corner-button home-button";
+  home.textContent = "Home";
+  home.title = "Leave this game and go back to the home page";
+  home.addEventListener("click", goHome);
+  document.body.append(home);
+}
+
 // ---- Wisp server settings (always reachable) -------------------------------------
 
 // A small button in the corner on every screen (launcher, sign-in, loading,
@@ -685,7 +719,7 @@ function askForWisp() {
 function wispSettings() {
   const button = document.createElement("button");
   button.type = "button";
-  button.className = "wisp-button";
+  button.className = "corner-button wisp-button";
   button.textContent = "Wisp";
   button.title = `Wisp server: ${WISP ?? "none"}. Click to change.`;
   button.addEventListener("click", openWispSettings);
@@ -793,6 +827,7 @@ async function boot() {
   // What Roblox's WasmLoader.js leaves behind for WasmPlayer.js. channel null
   // keeps the engine on the production flags and channel.
   window.__wasmLoaderContext = { engineBase: ENGINE_BASE, channel: null, server: "prod" };
+  returnHomeOnLeave();
   await loadScript(`${ENGINE_BASE}/WasmPlayer.js`);
 }
 
