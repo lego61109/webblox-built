@@ -1,0 +1,11 @@
+# Render Blueprint: a free web service running the Wisp server.
+# Its address for the Wisp button: wss://<service>.onrender.com/wisp/
+services:
+  - type: web
+    name: webblox-wisp
+    runtime: docker
+    plan: free
+    healthCheckPath: /blox/
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
