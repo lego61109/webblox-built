@@ -61,7 +61,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #18191c; c
 /* No place to join yet: search Roblox or paste a game link. */
 #loading-overlay[hidden], body:has(.launcher) #canvas { display: none; }
 body:has(.launcher) { overflow: auto; }
-.launcher { width: min(94vw, 760px); margin: 0 auto; padding: 32px 0; }
+.launcher { width: min(94vw, 1200px); margin: 0 auto; padding: 32px 0; }
 .launcher form { display: flex; gap: 8px; }
 .launcher input {
   flex: 1; padding: 9px 11px; border: 1px solid #444; border-radius: 8px; background: #232527; color: #fff; font: inherit;
@@ -78,6 +78,21 @@ body:has(.launcher) { overflow: auto; }
 .launcher-games .name { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .launcher-games .meta { overflow: hidden; color: #999; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .launcher-games button:hover img, .launcher-games button:focus-visible img { outline: 2px solid #335fff; }
+
+/* Home: one horizontally scrolling row per Roblox explore sort. */
+.launcher form { position: sticky; top: 0; z-index: 1; padding: 10px 0; background: #18191c; }
+.home-row { margin: 18px 0 8px; }
+.home-row h2 { margin-bottom: 10px; font-size: 18px; }
+.home-games {
+  grid-auto-flow: column; grid-auto-columns: 150px; grid-template-columns: none;
+  overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; padding-bottom: 8px;
+}
+.home-games li { scroll-snap-align: start; }
+.home-more, .home-back {
+  margin: 14px 0; padding: 8px 16px; border: 0; border-radius: 8px; background: #3a3c40; color: #fff; font: inherit; cursor: pointer;
+}
+.home-more:disabled { opacity: 0.6; cursor: default; }
+.home-more[hidden], .search-results[hidden], .home[hidden] { display: none; }
 
 /* Wisp server settings: a small corner button on every screen, above the game
    and the sign-in dialog. */

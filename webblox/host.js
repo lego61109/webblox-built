@@ -463,18 +463,105 @@ async function searchGames(query) {
     .flatMap((group) => group.contents ?? [])
     .filter((game) => game.rootPlaceId && game.universeId)
     .slice(0, 30);
-  if (!games.length) return [];
-  const icons = await robloxJson(
-    `https://thumbnails.roblox.com/v1/games/icons?universeIds=${games.map((game) => game.universeId).join(",")}&size=150x150&format=Webp&isCircular=false`,
-  ).catch(() => ({ data: [] }));
-  const iconOf = new Map((icons.data ?? []).map((icon) => [icon.targetId, icon.imageUrl]));
-  return games.map((game) => ({
+  return withIcons(games.map(gameFrom));
+}
+
+// One game as the search and explore APIs both describe it.
+function gameFrom(game) {
+  const up = Number(game.totalUpVotes);
+  const down = Number(game.totalDownVotes);
+  return {
+    universeId: game.universeId,
     placeId: String(game.rootPlaceId),
     name: game.name,
     creator: game.creatorName,
     players: game.playerCount,
-    icon: iconOf.get(game.universeId),
-  }));
+    rating: up + down > 0 ? Math.round((100 * up) / (up + down)) : null,
+  };
+}
+
+// Game icons, 100 universes per request (the thumbnails API's limit).
+async function withIcons(games) {
+  const ids = [...new Set(games.map((game) => game.universeId))];
+  const iconOf = new Map();
+  await Promise.all(
+    Array.from({ length: Math.ceil(ids.length / 100) }, async (_, i) => {
+      const icons = await robloxJson(
+        `https://thumbnails.roblox.com/v1/games/icons?universeIds=${ids.slice(i * 100, i * 100 + 100).join(",")}&size=150x150&format=Webp&isCircular=false`,
+      ).catch(() => ({ data: [] }));
+      for (const icon of icons.data ?? []) iconOf.set(icon.targetId, icon.imageUrl);
+    }),
+  );
+  return games.map((game) => ({ ...game, icon: iconOf.get(game.universeId) }));
+}
+
+// ---- Home: Roblox's explore sorts (Trending, Popular, …), one row each --------
+
+const EXPLORE_SESSION = crypto.randomUUID();
+
+// One page of sorts. Personalized rows ("Recommended For You", "Continue")
+// appear when the cookie jar holds a session.
+async function exploreSorts(pageToken) {
+  const url = new URL("https://apis.roblox.com/explore-api/v1/get-sorts");
+  url.searchParams.set("sessionId", EXPLORE_SESSION);
+  url.searchParams.set("device", "computer");
+  url.searchParams.set("country", "all");
+  if (pageToken) url.searchParams.set("sortsPageToken", pageToken);
+  const page = await robloxJson(url.href);
+  const sorts = (page.sorts ?? [])
+    .filter((sort) => Array.isArray(sort.games) && sort.games.length && sort.contentType !== "Filters")
+    .map((sort) => ({
+      title: sort.sortDisplayName || sort.topic || "Games",
+      games: sort.games.filter((game) => game.rootPlaceId && game.universeId).map(gameFrom),
+    }))
+    .filter((sort) => sort.games.length);
+  // One icon request batch for the whole page instead of one per row.
+  const withIcon = await withIcons(sorts.flatMap((sort) => sort.games));
+  const iconOf = new Map(withIcon.map((game) => [game.universeId, game.icon]));
+  for (const sort of sorts) for (const game of sort.games) game.icon = iconOf.get(game.universeId);
+  return { sorts, next: page.nextSortsPageToken || null };
+}
+
+function sortRow(sort) {
+  const section = document.createElement("section");
+  section.className = "home-row";
+  const heading = document.createElement("h2");
+  heading.textContent = sort.title;
+  const list = document.createElement("ul");
+  list.className = "launcher-games home-games";
+  list.append(...sort.games.map(gameItem));
+  section.append(heading, list);
+  return section;
+}
+
+function showHome(home, status) {
+  let next = null;
+  let loading = false;
+  const more = document.createElement("button");
+  more.type = "button";
+  more.className = "home-more";
+  more.textContent = "Show more";
+  more.hidden = true;
+  home.replaceChildren(more);
+  async function load(token) {
+    if (loading) return;
+    loading = true;
+    more.disabled = true;
+    if (!token) status.textContent = "Loading games…";
+    try {
+      const page = await exploreSorts(token);
+      more.before(...page.sorts.map(sortRow));
+      next = page.next;
+      status.textContent = page.sorts.length || token ? "" : "Roblox returned no games. Search instead.";
+    } catch (error) {
+      status.textContent = `Couldn't load games: ${error.message || error}`;
+    }
+    more.hidden = !next;
+    more.disabled = false;
+    loading = false;
+  }
+  more.addEventListener("click", () => load(next));
+  load(null);
 }
 
 function play(placeId) {
@@ -496,7 +583,11 @@ function gameItem(game) {
   name.textContent = game.name;
   const meta = document.createElement("span");
   meta.className = "meta";
-  meta.textContent = [game.creator, Number.isFinite(game.players) ? `${game.players.toLocaleString()} playing` : ""].filter(Boolean).join(" · ");
+  meta.textContent = [
+    Number.isFinite(game.rating) ? `${game.rating}% 👍` : "",
+    Number.isFinite(game.players) ? `${game.players.toLocaleString()} playing` : "",
+  ].filter(Boolean).join(" · ") || game.creator || "";
+  if (game.creator) button.title = `${game.name} by ${game.creator}`;
   button.append(icon, name, meta);
   button.addEventListener("click", () => play(game.placeId));
   item.append(button);
@@ -513,12 +604,29 @@ function showLauncher() {
       <button type="submit">Search</button>
     </form>
     <p class="launcher-status" role="status"></p>
-    <ul class="launcher-games"></ul>`;
+    <div class="search-results" hidden>
+      <button type="button" class="home-back">← Home</button>
+      <ul class="launcher-games"></ul>
+    </div>
+    <div class="home"></div>`;
   const form = launcher.querySelector("form");
   const input = launcher.querySelector("input");
   const status = launcher.querySelector(".launcher-status");
-  const list = launcher.querySelector(".launcher-games");
+  const results = launcher.querySelector(".search-results");
+  const list = results.querySelector(".launcher-games");
+  const home = launcher.querySelector(".home");
   let search = 0;
+  const backHome = () => {
+    search++;
+    input.value = "";
+    status.textContent = "";
+    results.hidden = true;
+    home.hidden = false;
+  };
+  results.querySelector(".home-back").addEventListener("click", backHome);
+  input.addEventListener("input", () => {
+    if (!input.value.trim() && !results.hidden) backHome();
+  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const place = placeFromInput(input.value);
@@ -528,6 +636,8 @@ function showLauncher() {
     const current = ++search;
     status.textContent = "Searching…";
     list.replaceChildren();
+    home.hidden = true;
+    results.hidden = false;
     try {
       const games = await searchGames(query);
       if (current !== search) return;
@@ -538,6 +648,7 @@ function showLauncher() {
     }
   });
   document.body.append(launcher);
+  showHome(home, status);
   input.focus();
 }
 
