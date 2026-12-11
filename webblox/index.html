@@ -1867,7 +1867,22 @@ async function boot() {
   window.__wasmLoaderContext = { engineBase: ENGINE_BASE, channel: null, server: "prod" };
   watchGameConnection();
   returnHomeOnLeave();
-  await loadScript(`${ENGINE_BASE}/WasmPlayer.js`);
+  // The first download of an engine file can fail on the way from Roblox (the
+  // service worker then caches it), so fetch it first, with a few tries, and
+  // only then run it from that cache.
+  const player = `${ENGINE_BASE}/WasmPlayer.js`;
+  for (let attempt = 1; ; attempt++) {
+    const res = await fetch(player).catch(() => null);
+    if (res?.ok) break;
+    if (attempt === 3) break;
+    say("Downloading Roblox… (trying again)");
+    await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
+  }
+  try {
+    await loadScript(player);
+  } catch {
+    await loadScript(`${player}?retry=${Date.now()}`);
+  }
 }
 
 wispSettings();
