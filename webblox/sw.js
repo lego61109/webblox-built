@@ -70,7 +70,38 @@ function isolate(response) {
 let cdnOnly = false;
 let live = null;
 
+// Prepended to the engine's worker scripts: reports each WebTransport (game
+// server) connection made from a worker to the page, which can't see them.
+const WORKER_PROBE = `(() => {
+  if (typeof WebTransport === "undefined" || self.__bloxProbe) return;
+  self.__bloxProbe = true;
+  const channel = new BroadcastChannel("blox-diag");
+  const say = (entry) => { try { channel.postMessage(entry); } catch {} };
+  const Native = WebTransport;
+  self.WebTransport = class extends Native {
+    constructor(url, options) {
+      super(url, options);
+      const host = new URL(url).host;
+      say({ host, state: "connecting", from: "worker" });
+      this.ready.then(() => say({ host, state: "connected", from: "worker" }), (e) => say({ host, state: "failed", error: String((e && e.message) || e), from: "worker" }));
+      this.closed.then((i) => say({ host, state: "closed", error: (i && i.reason) || "", from: "worker" }), (e) => say({ host, state: "dropped", error: String((e && e.message) || e), from: "worker" }));
+    }
+  };
+})();
+`;
+
+async function withWorkerProbe(request, response) {
+  if (request.destination !== "worker" || !response.ok) return response;
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  return new Response(WORKER_PROBE + (await response.text()), { status: response.status, headers });
+}
+
 async function engineFile(request, clientId) {
+  return withWorkerProbe(request, await engineFileRaw(request, clientId));
+}
+
+async function engineFileRaw(request, clientId) {
   if (!cdnOnly) {
     const local = await fetch(request).catch(() => null);
     if (local && local.status !== 404) return isolate(local);

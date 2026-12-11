@@ -234,12 +234,30 @@ function qdmuxFqdn(joinScript) {
 // What gamejoin answered, for the error panel when a join fails (Roblox shows
 // only an error code there).
 const joinLog = [];
+const JOIN_UA_KEY = "blox.joinua";
+{
+  const url = new URL(location.href);
+  const given = url.searchParams.get("joinua");
+  if (given !== null) {
+    if (given === "web") localStorage.setItem(JOIN_UA_KEY, "web");
+    else localStorage.removeItem(JOIN_UA_KEY);
+    url.searchParams.delete("joinua");
+    history.replaceState(history.state, "", url);
+  }
+}
 function noteJoin(target, httpStatus, body) {
   const entry = { path: target.pathname, http: httpStatus };
   try {
     const json = JSON.parse(new TextDecoder().decode(body));
     const script = json?.joinScript;
+    // Only addresses and field names: no tickets or tokens.
+    const fqdn = script?.gameFqdn || (script ? qdmuxFqdn(script) : null);
     Object.assign(entry, {
+      joinAs: localStorage.getItem(JOIN_UA_KEY) === "web" ? "web" : "native",
+      server: (fqdn || "").replace(/^[0-9a-f]{32}-/, "<token>-"),
+      machine: script ? `${script.MachineAddress ?? "?"}:${script.ServerPort ?? "?"} netstack ${script.NetStackPort ?? "?"}` : "",
+      relays: (script?.UdmuxEndpoints ?? []).map((e) => `${e.Address}:${e.Port}`),
+      fields: script ? Object.keys(script).filter((k) => !/ticket|token|cookie|signature|auth|secret|key/i.test(k)) : [],
       status: json?.status ?? null,
       message: json?.message || json?.errors?.[0]?.message || "",
       joinScript: Boolean(script),
@@ -294,7 +312,9 @@ async function upstream({ url, method, headers, body }) {
   out.set("origin", roblox ? "https://www.roblox.com" : target.origin);
   out.set("referer", roblox ? "https://www.roblox.com/" : `${target.origin}/`);
   if (gameJoin) {
-    out.set("rbx-user-agent", "Roblox/Darwin");
+    // Test switch (?joinua=web): join as the web client and take Roblox's own
+    // game server address, instead of the native-client trick below.
+    if (localStorage.getItem(JOIN_UA_KEY) !== "web") out.set("rbx-user-agent", "Roblox/Darwin");
     body = joinNamedServer(target, body);
   } else if (roblox && out.has("rbx-user-agent")) {
     out.set("rbx-user-agent", nativeUserAgent(out.get("rbx-user-agent")));
@@ -1355,11 +1375,28 @@ function goHome() {
 // connect, Roblox only says "Error Code: 279", so record what happened to each
 // connection and explain it on the error panel.
 const gameConnections = [];
+const workerScripts = [];
+
+// Connections made in the engine's workers, reported by sw.js's probe.
+if ("BroadcastChannel" in window) {
+  new BroadcastChannel("blox-diag").onmessage = ({ data }) => {
+    const entry = gameConnections.find((c) => c.host === data.host && c.from === "worker");
+    if (entry) Object.assign(entry, data);
+    else gameConnections.push({ ...data });
+  };
+}
 
 function watchGameConnection() {
   if (!("WebTransport" in window)) {
     throw new Error("This browser can't connect to Roblox game servers (it has no WebTransport). Use Chrome, Edge or Firefox.");
   }
+  const NativeWorker = window.Worker;
+  window.Worker = class extends NativeWorker {
+    constructor(url, options) {
+      super(url, options);
+      workerScripts.push(String(url).startsWith("blob:") ? "blob: (not probed)" : new URL(url, location.href).pathname);
+    }
+  };
   const Native = window.WebTransport;
   window.WebTransport = class extends Native {
     constructor(url, options) {
@@ -1394,7 +1431,7 @@ function explainJoinError(code) {
       ? `Roblox's join service answered HTTP ${join.http}${join.message ? `: ${join.message}` : ""}.`
       : !join.joinScript
         ? `Roblox's join service didn't send a server to connect to (status ${join.status}${join.message ? `: ${join.message}` : ""}).`
-        : `Roblox's join service sent a server (status ${join.status}; game server address ${join.fqdn}; relay ${join.udmux ? "yes" : "no"}; token ${join.token ? "yes" : "no"}).`;
+        : `Roblox's join service sent a server (status ${join.status}; game server address ${join.fqdn}: ${join.server || "none"}).`;
   const what = !tried
     ? `${joinText} No connection to a game server was seen from this page.`
     : tried.state === "failed"
@@ -1420,6 +1457,7 @@ function explainJoinError(code) {
       `summary: ${hint.querySelector("p").textContent}`,
       `gamejoin: ${JSON.stringify(joinLog)}`,
       `game connections: ${JSON.stringify(gameConnections)}`,
+      `workers: ${JSON.stringify([...new Set(workerScripts)])}`,
     ].join("\n");
     try {
       await navigator.clipboard.writeText(details);
