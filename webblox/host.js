@@ -231,6 +231,29 @@ function qdmuxFqdn(joinScript) {
   return `${token}-${hex(machine)}-${Number(joinScript.NetStackPort).toString(16)}.${hex(relay)}.qdmux.roblox.com`;
 }
 
+// What gamejoin answered, for the error panel when a join fails (Roblox shows
+// only an error code there).
+const joinLog = [];
+function noteJoin(target, httpStatus, body) {
+  const entry = { path: target.pathname, http: httpStatus };
+  try {
+    const json = JSON.parse(new TextDecoder().decode(body));
+    const script = json?.joinScript;
+    Object.assign(entry, {
+      status: json?.status ?? null,
+      message: json?.message || json?.errors?.[0]?.message || "",
+      joinScript: Boolean(script),
+      fqdn: script?.gameFqdn ? "from Roblox" : script ? (qdmuxFqdn(script) ? "worked out by this page" : "missing (couldn't be worked out)") : "",
+      udmux: Boolean(script?.UdmuxEndpoints?.length),
+      token: Boolean(script?.NetStackTokenValue),
+    });
+  } catch {
+    entry.message = "not JSON";
+  }
+  joinLog.push(entry);
+  console.info("[blox] gamejoin", entry);
+}
+
 function withGameFqdn(body) {
   try {
     const json = JSON.parse(new TextDecoder().decode(body));
@@ -323,6 +346,7 @@ async function upstream({ url, method, headers, body }) {
     }
   }
   if (jar) writeJar(jar);
+  if (gameJoin) noteJoin(target, response.status, data);
   if (gameJoin && response.status === 200) data = withGameFqdn(data);
   return { status: response.status, statusText: response.statusText, headers: kept, body: data };
 }
@@ -1362,8 +1386,17 @@ function explainJoinError(code) {
   const hint = document.createElement("div");
   hint.className = "join-hint";
   const tried = gameConnections.at(-1);
+  const join = joinLog.at(-1);
+  // gamejoin status: 2 = ready to join; 0/1 = waiting; others = refused.
+  const joinText = !join
+    ? "The engine never asked Roblox to join (no gamejoin request was seen)."
+    : join.http !== 200
+      ? `Roblox's join service answered HTTP ${join.http}${join.message ? `: ${join.message}` : ""}.`
+      : !join.joinScript
+        ? `Roblox's join service didn't send a server to connect to (status ${join.status}${join.message ? `: ${join.message}` : ""}).`
+        : `Roblox's join service sent a server (status ${join.status}; game server address ${join.fqdn}; relay ${join.udmux ? "yes" : "no"}; token ${join.token ? "yes" : "no"}).`;
   const what = !tried
-    ? "The engine never opened a connection to a game server, so the join details Roblox sent may not have worked with this page."
+    ? `${joinText} No connection to a game server was seen from this page.`
     : tried.state === "failed"
       ? `The connection to the game server (${tried.host}) failed${tried.error ? `: ${tried.error.replace(/\.$/, "")}` : ""}.`
       : `The connection to the game server (${tried.host}) was ${tried.state}${tried.error ? `: ${tried.error}` : ""}.`;
@@ -1372,6 +1405,7 @@ function explainJoinError(code) {
     <li>a browser extension or setting blocks QUIC/HTTP/3;</li>
     <li>the game server is full or shutting down. Try another game or server.</li></ul>`;
   hint.querySelector("p").textContent = what;
+  if (join && tried) hint.querySelector("p").textContent += ` ${joinText}`;
   code.after(hint);
 }
 
