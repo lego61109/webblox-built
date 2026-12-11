@@ -1582,7 +1582,13 @@ function loadScript(src) {
     const script = document.createElement("script");
     script.src = src;
     script.onload = resolve;
-    script.onerror = () => reject(new Error(`Failed to load ${src}`));
+    // A failed script load says nothing about why: ask again for the reason
+    // the service worker gave (Roblox's version check or CDN, or the Wisp relay).
+    script.onerror = async () => {
+      const res = await fetch(src, { cache: "no-store" }).catch((error) => ({ status: 0, text: async () => String(error?.message || error) }));
+      const why = (await res.text().catch(() => "")).trim().slice(0, 300);
+      reject(new Error(`Failed to load ${src} (${res.status ? `HTTP ${res.status}` : "no response"}${why ? `: ${why}` : ""})`));
+    };
     document.body.append(script);
   });
 }
