@@ -1370,7 +1370,7 @@ function goHome() {
 // and a Home button in the corner.
 // ---- Game server connection diagnostics ---------------------------------------
 
-// Game traffic is WebTransport (HTTP/3 over UDP port 443) straight from this
+// Game traffic is WebTransport (HTTP/3 over UDP, server-chosen port) from this
 // browser to *.qdmux.roblox.com; it does not go through Wisp. When it can't
 // connect, Roblox only says "Error Code: 279", so record what happened to each
 // connection and explain it on the error panel.
@@ -1437,7 +1437,7 @@ function explainJoinError(code) {
     : tried.state === "failed"
       ? `The connection to the game server (${tried.host}) failed${tried.error ? `: ${tried.error.replace(/\.$/, "")}` : ""}.`
       : `The connection to the game server (${tried.host}) was ${tried.state}${tried.error ? `: ${tried.error}` : ""}.`;
-  hint.innerHTML = `<p></p><p>Game traffic goes straight from your browser to Roblox over WebTransport (UDP port 443), not through the Wisp server. It fails when:</p>
+  hint.innerHTML = `<p></p><p>Game traffic goes straight from your browser to Roblox over WebTransport (UDP, on the port Roblox picks for the server), not through the Wisp server. It fails when:</p>
     <ul><li>the network blocks UDP or HTTP/3 (common on school and work networks, and some VPNs or firewalls). Try another network, such as a phone hotspot;</li>
     <li>a browser extension or setting blocks QUIC/HTTP/3;</li>
     <li>the game server is full or shutting down. Try another game or server.</li></ul>`;
