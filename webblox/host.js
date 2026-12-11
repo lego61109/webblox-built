@@ -1406,6 +1406,34 @@ function explainJoinError(code) {
     <li>the game server is full or shutting down. Try another game or server.</li></ul>`;
   hint.querySelector("p").textContent = what;
   if (join && tried) hint.querySelector("p").textContent += ` ${joinText}`;
+  // Everything needed to diagnose it, as text to paste into a bug report.
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "copy-details";
+  copy.textContent = "Copy details";
+  copy.addEventListener("click", async () => {
+    const details = [
+      `webblox join error: ${code.textContent.trim()}`,
+      `page: ${location.pathname}${location.search}`,
+      `wisp: ${WISP}`,
+      `browser: ${navigator.userAgent}`,
+      `summary: ${hint.querySelector("p").textContent}`,
+      `gamejoin: ${JSON.stringify(joinLog)}`,
+      `game connections: ${JSON.stringify(gameConnections)}`,
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(details);
+      copy.textContent = "Copied. Paste it in the chat.";
+    } catch {
+      const box = document.createElement("textarea");
+      box.className = "details-box";
+      box.readOnly = true;
+      box.value = details;
+      copy.replaceWith(box);
+      box.select();
+    }
+  });
+  hint.append(copy);
   code.after(hint);
 }
 
